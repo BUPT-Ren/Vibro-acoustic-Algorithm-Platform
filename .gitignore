@@ -1,0 +1,20 @@
+# Python 运行产物
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# 大型原始数据与生成结果（体积大，可由脚本重新生成，不入版本库）
+数据/
+results/
+
+# Web 运行时产物
+webapp/uploads/
+webapp/outputs/
+
+# 临时与系统文件
+tmp/
+*.log
+.DS_Store
+Thumbs.db
