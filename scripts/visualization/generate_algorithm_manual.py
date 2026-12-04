@@ -8,7 +8,7 @@
 输入：
     results/算法流程图/流程图元数据.json
     results/算法流程图/**/*.png
-    接口说明与分析报告.md
+    docs/design/interface-and-analysis-report.md
     vibroacoustic/*.py
 
 输出：
@@ -50,7 +50,7 @@ from reportlab.platypus.tableofcontents import TableOfContents
 ROOT = Path(__file__).resolve().parents[2]
 FLOW_ROOT = ROOT / "results" / "算法流程图"
 META_PATH = FLOW_ROOT / "流程图元数据.json"
-REPORT_MD = ROOT / "接口说明与分析报告.md"
+REPORT_MD = ROOT / "docs" / "design" / "interface-and-analysis-report.md"
 PDF_PATH = FLOW_ROOT / "算法流程与实现说明合集.pdf"
 MD_PATH = FLOW_ROOT / "算法流程与实现说明.md"
 

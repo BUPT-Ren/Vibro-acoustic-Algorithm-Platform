@@ -87,7 +87,7 @@ python webapp/server.py
 - 新增或修改算法接口时，需同步更新：
   1. `vibroacoustic/__init__.py` 的平铺导出；
   2. `webapp/catalog.py` 的 `ALGORITHMS` 目录与 `BRIEFS` 简要陈述；
-  3. 根目录 `接口说明与分析报告.md`。
+  3. `docs/design/interface-and-analysis-report.md`。
 - 前端保持 `index.html` / `style.css` / `app.js` 三件套的相对路径与深色主题风格。
 
 ## 6. Web 前端绘图约定
@@ -103,6 +103,6 @@ python webapp/server.py
 - [ ] `python -m py_compile vibroacoustic/*.py webapp/*.py` 通过
 - [ ] 相关算法模块自测通过
 - [ ] `node --check webapp/static/app.js` 通过
-- [ ] 若改接口：`接口说明与分析报告.md` 与 `webapp/catalog.py` 已同步
+- [ ] 若改接口：`docs/design/interface-and-analysis-report.md` 与 `webapp/catalog.py` 已同步
 - [ ] `git status` 确认没有把 `数据/`、`results/` 等大文件加入
 - [ ] 提交信息使用约定式前缀

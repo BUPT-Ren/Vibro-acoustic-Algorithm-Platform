@@ -4,7 +4,7 @@
 > 这些是 Mermaid 图，Typora / VS Code / GitHub / Obsidian 等可直接渲染。
 >
 > 可直接插入 Word/PPT 的渲染版已生成在
-> [`results/算法流程图/`](results/算法流程图/README.md)，共 42 张图，
+> [`results/算法流程图/`](../../results/算法流程图/README.md)，共 42 张图，
 > 包含 PNG、SVG 和 42 页 PDF 合集。
 
 ## 0. 总体流水线

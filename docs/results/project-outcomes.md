@@ -16,9 +16,9 @@
 ## 2. 已完成的工作
 
 ### 2.1 调研文档
-- `全频振动传感器_声振一体化_故障信号增强与智能识别算法调研.md`
+- `docs/research/full-band-vibration-sensors.md`
   技术框架：FFT 局限、谱增强/解调、特征工程、机器学习、深度学习、声振融合与落地路线。
-- `声振传感器产品线_算法前期调研与文献综述.md`
+- `docs/research/sensor-algorithms-literature-review.md`
   结合 9 类产品线的文献综述，含近年论文与公开数据集清单。
 
 ### 2.2 代码模块（全部可运行）
