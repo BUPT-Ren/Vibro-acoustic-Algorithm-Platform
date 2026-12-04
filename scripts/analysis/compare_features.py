@@ -14,7 +14,7 @@ from vibroacoustic import basic_dsp as bd
 from vibroacoustic import denoise as dn
 from vibroacoustic import spectral_enhance as se
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 
 FILES = [
@@ -86,7 +86,7 @@ def features(label, path):
 def main():
     rows = []
     for label, path in FILES:
-        full = os.path.join(HERE, path.replace("/", os.sep))
+        full = os.path.join(ROOT, path.replace("/", os.sep))
         print("处理:", label, "->", os.path.basename(path))
         rows.append(features(label, full))
 
@@ -106,7 +106,7 @@ def main():
                       r["e_10_100k_pct"], r["e_100_500k_pct"], r["centroid_hz"],
                       r["env_top_hz"], r["env_crest"]))
 
-    out = os.path.join(HERE, "results", "放散7_特征对比.csv")
+    out = os.path.join(ROOT, "results", "放散7_特征对比.csv")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=keys)

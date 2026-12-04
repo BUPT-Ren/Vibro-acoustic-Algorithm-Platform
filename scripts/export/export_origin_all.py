@@ -2,8 +2,8 @@
 """把 01-06 各类图背后的数据导出成 CSV，供 Origin 复现。
 
 用法：
-    python -X utf8 export_origin_all.py 稳压-3KPA
-    python -X utf8 export_origin_all.py        # 导出全部 8 个文件
+    python -m scripts.export.export_origin_all 稳压-3KPA
+    python -m scripts.export.export_origin_all        # 导出全部 8 个文件
 """
 import csv
 import os
@@ -21,8 +21,8 @@ from vibroacoustic import peak_detect as pk
 from vibroacoustic import pipeline as pl
 from vibroacoustic import spectral_enhance as se
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-BASE_OUT = os.path.join(HERE, "results", "放散7_Origin数据", "复现数据")
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+BASE_OUT = os.path.join(ROOT, "results", "放散7_Origin数据", "复现数据")
 
 FILES = {
     "稳压-3KPA": "数据/放散7/稳压-3KPA.csv",
@@ -44,7 +44,7 @@ def write_csv(path, header, rows):
 
 
 def export_one(short, rel):
-    p = os.path.join(HERE, rel)
+    p = os.path.join(ROOT, rel)
     outdir = os.path.join(BASE_OUT, short)
     os.makedirs(outdir, exist_ok=True)
     fs = pl.read_meta(p)["fs"]

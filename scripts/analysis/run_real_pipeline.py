@@ -8,13 +8,13 @@ import os
 
 from vibroacoustic.pipeline import analyze
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 
 def main():
     ap = argparse.ArgumentParser(description="真实数据信号处理流水线")
     ap.add_argument("path", help="CSV 文件路径")
-    ap.add_argument("--outdir", default=os.path.join(HERE, "results"))
+    ap.add_argument("--outdir", default=os.path.join(ROOT, "results"))
     ap.add_argument("--seg-sec", type=float, default=None, help="只取前 N 秒")
     ap.add_argument("--decimate-fs", type=float, default=None, help="目标采样率，高于则抽取")
     ap.add_argument("--max-rows", type=int, default=None, help="最多读取行数")

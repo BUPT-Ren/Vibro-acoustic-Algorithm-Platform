@@ -18,7 +18,7 @@ setup(
     description="声振一体化传感器信号处理算法库（去噪、谱增强与解调、时频分解、阶比分析）",
     long_description=_read("README.md"),
     long_description_content_type="text/markdown",
-    packages=find_packages(exclude=("tests", "tests.*")),
+    packages=find_packages(include=("vibroacoustic", "vibroacoustic.*")),
     include_package_data=True,
     python_requires=">=3.7",
     install_requires=["numpy>=1.19", "scipy>=1.5"],

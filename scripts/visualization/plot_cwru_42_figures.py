@@ -18,10 +18,10 @@ from scipy import signal as sg
 import vibroacoustic as va
 from vibroacoustic import denoise, spectral_enhance
 from vibroacoustic import pipeline as pl
-from verify_cwru_42 import FILES, load_de
+from scripts.verification.verify_cwru_42 import FILES, load_de
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-FIG_ROOT = os.path.join(HERE, "results", "CWRU_42接口验证", "figures")
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+FIG_ROOT = os.path.join(ROOT, "results", "CWRU_42接口验证", "figures")
 
 S14 = 1 << 14
 S20 = 1 << 20

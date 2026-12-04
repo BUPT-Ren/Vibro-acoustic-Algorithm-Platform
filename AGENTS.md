@@ -8,6 +8,8 @@
 - 核心算法：`vibroacoustic/` Python 包，9 个子模块；Web 算法目录当前收录 43 个入口，核心依赖仅 numpy/scipy。
 - Web 前端：`webapp/`，标准库 `http.server` 后端 + 深色仪表盘前端，零第三方 Web 框架。
 - 文档：仓库根目录的 Markdown 文档与 `notes/` 下的数学推导。
+- 辅助脚本：`scripts/` 按分析、验证、可视化、导出和实验分类；根目录只保留
+  `setup.py` 作为包构建入口。
 - 原始数据：`数据/`（约 11 GB，不入版本库）。
 - 生成产物：`results/`（约 280 MB，不入版本库，可由脚本重新生成）。
 
@@ -60,10 +62,10 @@ python vibroacoustic/features.py
 ### 4.3 真实数据验证（需要 `数据/` 存在）
 
 ```powershell
-python verify_fangsan7.py
-python verify_cwru_42.py
-python run_cwru_baseline.py
-python -W ignore extract_dataset_features.py --max-rows 200000
+python -m scripts.verification.verify_fangsan7
+python -m scripts.verification.verify_cwru_42
+python -m scripts.analysis.run_cwru_baseline
+python -W ignore -m scripts.analysis.extract_dataset_features --max-rows 200000
 ```
 
 ### 4.4 Web 前端
@@ -79,6 +81,8 @@ python webapp/server.py
 ## 5. 代码约定
 
 - 核心算法文件只依赖 numpy/scipy；PyWavelets/PyEMD/vmdpy 等可选依赖在函数内延迟导入。
+- 独立命令统一放在 `scripts/<类别>/`，通过 `python -m scripts.<类别>.<模块>` 运行；
+  不在仓库根目录新增一次性 Python 脚本。
 - 注释与 docstring 使用中文，说明“输入 / 输出 / 原理”。
 - 新增或修改算法接口时，需同步更新：
   1. `vibroacoustic/__init__.py` 的平铺导出；

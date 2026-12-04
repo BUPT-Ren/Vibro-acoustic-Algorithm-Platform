@@ -15,7 +15,7 @@ plt.rcParams["axes.unicode_minus"] = False
 from vibroacoustic import basic_dsp as bd
 from vibroacoustic import denoise as dn
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 
 def read_meta(path):
@@ -39,7 +39,7 @@ def psd_db(path, nperseg=2 ** 14):
 
 
 def main():
-    csv_path = os.path.join(HERE, "results", "放散7_特征对比.csv")
+    csv_path = os.path.join(ROOT, "results", "放散7_特征对比.csv")
     rows = list(csv.DictReader(open(csv_path, encoding="utf-8-sig")))
     short = {
         "VK2026731155713.csv": "底噪1", "VK2026731155731.csv": "底噪2",
@@ -66,7 +66,7 @@ def main():
         ("放2-3KPA(可疑)", "数据/放散7/放2-3KPA.csv", "tab:orange"),
     ]
     for name, rel, color in overlays:
-        fs, f, db = psd_db(os.path.join(HERE, rel.replace("/", os.sep)))
+        fs, f, db = psd_db(os.path.join(ROOT, rel.replace("/", os.sep)))
         m = f <= 200e3
         ax2.semilogx(f[m], db[m], label=name, color=color, lw=0.9)
     ax2.set_xlabel("频率 (Hz)")
@@ -76,7 +76,7 @@ def main():
     ax2.grid(True, which="both", alpha=0.25)
 
     fig.tight_layout()
-    out = os.path.join(HERE, "results", "放散7_正常vs泄漏.png")
+    out = os.path.join(ROOT, "results", "放散7_正常vs泄漏.png")
     fig.savefig(out, dpi=120)
     print("已保存:", out)
 

@@ -3,7 +3,7 @@
 
 运行环境建议使用 Codex 自带 Python，因为其中包含 reportlab：
 
-    python generate_algorithm_manual.py
+    python -m scripts.visualization.generate_algorithm_manual
 
 输入：
     results/算法流程图/流程图元数据.json
@@ -47,7 +47,7 @@ from reportlab.platypus.doctemplate import BaseDocTemplate
 from reportlab.platypus.tableofcontents import TableOfContents
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 FLOW_ROOT = ROOT / "results" / "算法流程图"
 META_PATH = FLOW_ROOT / "流程图元数据.json"
 REPORT_MD = ROOT / "接口说明与分析报告.md"

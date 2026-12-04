@@ -20,9 +20,9 @@ from vibroacoustic import denoise as dn
 from vibroacoustic import spectral_enhance as se
 from vibroacoustic.pipeline import decimate
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.join(HERE, "数据", "CWRU", "12k_DE")
-OUT_DIR = os.path.join(HERE, "results", "CWRU验证")
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+DATA_DIR = os.path.join(ROOT, "数据", "CWRU", "12k_DE")
+OUT_DIR = os.path.join(ROOT, "results", "CWRU验证")
 FS_UNIFIED = 12000.0
 
 # file_no, 类别, 原始采样率

@@ -28,11 +28,11 @@ from vibroacoustic import denoise, spectral_enhance
 from vibroacoustic import pipeline as pl
 from vibroacoustic.pipeline import decimate
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.join(HERE, "数据", "CWRU", "12k_DE")
-OUT_DIR = os.path.join(HERE, "results", "CWRU_42接口验证")
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+DATA_DIR = os.path.join(ROOT, "数据", "CWRU", "12k_DE")
+OUT_DIR = os.path.join(ROOT, "results", "CWRU_42接口验证")
 CSV_DIR = os.path.join(OUT_DIR, "csv")
-CSV_OUT = os.path.join(HERE, "results", "CWRU_42接口验证.csv")
+CSV_OUT = os.path.join(ROOT, "results", "CWRU_42接口验证.csv")
 
 FS_UNIFIED = 12000.0
 FILES = [

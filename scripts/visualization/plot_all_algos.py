@@ -2,7 +2,7 @@
 """放散7 已标注 8 文件：为每个文件生成全部算法的可视化图。
 
 用法：
-    python -X utf8 plot_all_algos.py
+    python -m scripts.visualization.plot_all_algos
 
 每个文件输出 6 张图到 results/放散7_全接口验证/，并按类别分到
     01_总览 / 02_时频分解 / 03_分解模态 / 04_去噪对比 /
@@ -24,8 +24,8 @@ from vibroacoustic import order_analysis as oa
 from vibroacoustic import peak_detect as pk
 from vibroacoustic.pipeline import analyze, load_signal, read_meta
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(HERE, "results", "放散7_全接口验证")
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+OUT = os.path.join(ROOT, "results", "放散7_全接口验证")
 
 FILES = [
     ("正常-底噪", os.path.join("数据", "放散7", "底噪", "VK2026731155713.csv")),
@@ -309,7 +309,7 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     ok, bad = 0, 0
     for label, rel in FILES:
-        path = os.path.join(HERE, rel)
+        path = os.path.join(ROOT, rel)
         print("[%s] %s ..." % (label, os.path.basename(path)))
         try:
             plot_all(path, OUT)

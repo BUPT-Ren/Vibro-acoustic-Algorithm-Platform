@@ -2,7 +2,7 @@
 """放散7 已标注数据 x vibroacoustic 全部 42 个接口 的真实数据自检。
 
 用法：
-    python -X utf8 verify_fangsan7.py
+    python -m scripts.verification.verify_fangsan7
 
 范围：
     - 数据/放散7 下 8 个已标注文件（正常 3 个、泄漏 5 个，标注同 compare_features.py）
@@ -34,11 +34,11 @@ import vibroacoustic as va
 from vibroacoustic import denoise, spectral_enhance
 from vibroacoustic import pipeline as pl
 # os.path.abspath把相对路径转换成绝对路径
-HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 # 把图结果存入这个路径
-OUT_DIR = os.path.join(HERE, "results", "放散7_全接口验证")
+OUT_DIR = os.path.join(ROOT, "results", "放散7_全接口验证")
 # 把csv结果存入这个路径
-CSV_OUT = os.path.join(HERE, "results", "放散7_全接口验证.csv")
+CSV_OUT = os.path.join(ROOT, "results", "放散7_全接口验证.csv")
 
 FILES = [
     ("正常-底噪", os.path.join("数据", "放散7", "底噪", "VK2026731155713.csv")),
@@ -233,7 +233,7 @@ def run_file(label, rel, outdir):
     tuple
         (label, fname, fs, n, rows)；rows 为 (接口名, 状态, 错误) 列表。
     """
-    path = os.path.join(HERE, rel)
+    path = os.path.join(ROOT, rel)
     fname = os.path.basename(path)
     meta = pl.read_meta(path)
     fs = meta["fs"]

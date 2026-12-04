@@ -16,8 +16,8 @@ from vibroacoustic import basic_dsp as bd
 from vibroacoustic import denoise as dn
 from vibroacoustic import pipeline as pl
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(HERE, "results", "放散7_Origin数据")
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+OUT = os.path.join(ROOT, "results", "放散7_Origin数据")
 
 FILES = [
     ("底噪1", "数据/放散7/底噪/VK2026731155713.csv"),
@@ -41,7 +41,7 @@ def main():
     freq = None
     band_rows = []
     for short, rel in FILES:
-        p = os.path.join(HERE, rel)
+        p = os.path.join(ROOT, rel)
         fs = pl.read_meta(p)["fs"]
         x = dn.detrend_demean(pl.load_signal(p))
         f, pxx = bd.welch_psd(x, fs, nperseg=16384)
@@ -64,7 +64,7 @@ def main():
         w.writerow(["文件"] + BAND_NAMES)
         w.writerows(band_rows)
 
-    feat = os.path.join(HERE, "results", "放散7_特征对比.csv")
+    feat = os.path.join(ROOT, "results", "放散7_特征对比.csv")
     if os.path.exists(feat):
         shutil.copy(feat, os.path.join(OUT, "特征表.csv"))
 

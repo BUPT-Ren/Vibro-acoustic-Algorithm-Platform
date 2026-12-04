@@ -4,7 +4,8 @@ import os
 
 import pandas as pd
 
-raw = os.path.join("数据", "放散7", "稳压-3KPA.csv")
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+raw = os.path.join(ROOT, "数据", "放散7", "稳压-3KPA.csv")
 outdir = os.path.join(os.environ["TEMP"], "origin_work")
 os.makedirs(outdir, exist_ok=True)
 out = os.path.join(outdir, "raw_3kpa_4096.csv")

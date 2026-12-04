@@ -13,7 +13,8 @@ import pandas as pd
 from vibroacoustic import fft as ft
 from vibroacoustic import pipeline as pl
 
-raw = os.path.join("数据", "放散7", "稳压-3KPA.csv")
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+raw = os.path.join(ROOT, "数据", "放散7", "稳压-3KPA.csv")
 outdir = os.path.join(os.environ["TEMP"], "origin_work")
 os.makedirs(outdir, exist_ok=True)
 
@@ -21,7 +22,7 @@ n = 16384
 df = pd.read_csv(raw, skiprows=3, header=None, usecols=[0, 1], nrows=n, engine="c", dtype="float64")
 df.to_csv(os.path.join(outdir, "origin_raw_16k.csv"), index=False, header=False)
 
-fs = pl.read_meta(os.path.join(os.path.dirname(os.path.abspath(__file__)), raw))["fs"]
+fs = pl.read_meta(raw)["fs"]
 x = df.iloc[:, 1].to_numpy(dtype=np.float64)
 x = x - x.mean()
 f, p = ft.power_spectrum(x, fs, window="hann")

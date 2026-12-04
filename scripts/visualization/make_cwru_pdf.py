@@ -14,10 +14,10 @@ from reportlab.platypus import (
     Table, TableStyle,
 )
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-FIG_ROOT = os.path.join(HERE, "results", "CWRU_42接口验证", "figures")
-RESULT_DIR = os.path.join(HERE, "results", "CWRU_42接口验证")
-VERIFY_DIR = os.path.join(HERE, "results", "CWRU验证")
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+FIG_ROOT = os.path.join(ROOT, "results", "CWRU_42接口验证", "figures")
+RESULT_DIR = os.path.join(ROOT, "results", "CWRU_42接口验证")
+VERIFY_DIR = os.path.join(ROOT, "results", "CWRU验证")
 OUT_PDF = os.path.join(RESULT_DIR, "CWRU_42接口图册.pdf")
 
 NAVY = colors.HexColor("#1F3864")

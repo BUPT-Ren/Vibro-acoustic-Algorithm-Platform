@@ -1,0 +1,53 @@
+# 辅助脚本
+
+根目录只保留 Python 包构建文件 `setup.py`。数据分析、验证、导出和可视化
+命令统一放在 `scripts/` 下，并从仓库根目录以模块方式运行，确保能正确导入
+`vibroacoustic` 且输出仍写入仓库的 `results/`。
+
+## 目录
+
+| 目录 | 用途 |
+| --- | --- |
+| `analysis/` | 特征提取、正常/泄漏对比、CWRU 基线、真实数据流水线 |
+| `verification/` | 放散7 与 CWRU 的算法接口验证 |
+| `visualization/` | 对比图、全算法图、流程图、PDF 图册 |
+| `export/` | 向 Origin 可导入的 CSV 导出分析数据 |
+| `experiments/` | Origin 对照、原始数据切片等一次性实验工具 |
+
+## 常用命令
+
+在仓库根目录执行：
+
+```powershell
+# 放散7 特征对比
+python -m scripts.analysis.compare_features
+
+# 提取 26 维特征并运行单阈值分类演示
+python -m scripts.analysis.extract_dataset_features --max-rows 200000
+
+# 真实数据完整流水线
+python -m scripts.analysis.run_real_pipeline "数据/old_files/放散7/稳压-3KPA.csv"
+
+# 放散7 / CWRU 全接口验证
+python -m scripts.verification.verify_fangsan7
+python -m scripts.verification.verify_cwru_42
+
+# CWRU 小样本基线
+python -m scripts.analysis.run_cwru_baseline
+
+# 可视化与文档
+python -m scripts.visualization.plot_all_algos
+python -m scripts.visualization.plot_compare
+python -m scripts.visualization.generate_algorithm_flowcharts
+python -m scripts.visualization.generate_algorithm_manual
+```
+
+以上命令都需要项目提供的 `数据/`。生成结果写入 `results/`，这两个目录均不进入
+Git。
+
+## 依赖说明
+
+- 分析、验证和普通绘图脚本使用项目已有的 numpy、scipy、pandas 和 matplotlib。
+- `generate_algorithm_manual.py` 与 `make_cwru_pdf.py` 额外需要 reportlab；
+  还应安装 Pillow。缺少这些可选依赖时，只影响 PDF/说明书生成，不影响核心算法和
+  Web 应用。

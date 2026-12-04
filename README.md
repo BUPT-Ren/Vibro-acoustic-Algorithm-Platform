@@ -88,6 +88,7 @@ analyze("数据/old_files/放散7/稳压-3KPA.csv", "results")
 | --- | --- |
 | `vibroacoustic/` | 核心算法包及 CSV 流水线 |
 | `webapp/` | Web 后端、算法目录和前端三件套 |
+| `scripts/` | 按分析、验证、可视化、导出和实验分类的辅助脚本 |
 | `notes/算法数学推导/` | 算法公式与推导文档 |
 | `数据/` | 原始数据，体积大，不进入 Git |
 | `results/` | 分析结果和生成图，不进入 Git |
@@ -109,6 +110,7 @@ analyze("数据/old_files/放散7/稳压-3KPA.csv", "results")
 
 - [Web 前端说明](webapp/README.md)
 - [算法包模块说明](vibroacoustic/README.md)
+- [辅助脚本目录与命令](scripts/README.md)
 - [算法数学推导导航](notes/算法数学推导/README.md)
 - [完整接口说明与分析报告](接口说明与分析报告.md)
 - [算法应用场景速查](算法应用场景速查.md)

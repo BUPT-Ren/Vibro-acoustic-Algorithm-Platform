@@ -21,7 +21,7 @@ from matplotlib.patheffects import Normal, SimplePatchShadow
 from PIL import Image, ImageChops
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 OUT_ROOT = ROOT / "results" / "算法流程图"
 
 NODE_STYLE = {

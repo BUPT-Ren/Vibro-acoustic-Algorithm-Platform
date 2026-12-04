@@ -8,8 +8,8 @@
    输出准确率、混淆矩阵、可解释的单阈值规则和最具有区分度的特征。
 
 用法：
-    python -W ignore extract_dataset_features.py
-    python extract_dataset_features.py --max-rows 100000
+    python -m scripts.analysis.extract_dataset_features
+    python -m scripts.analysis.extract_dataset_features --max-rows 100000
 """
 import argparse
 import csv
@@ -28,7 +28,7 @@ warnings.filterwarnings("ignore", category=DeprecationWarning)
 from vibroacoustic.features import FEATURE_NAMES, extract_features
 from vibroacoustic.pipeline import load_signal, read_meta
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 # 与 compare_features.py 保持一致，避免标签口径不一致
 FILES = [
@@ -46,7 +46,7 @@ FILES = [
 def build_feature_table(files, max_rows):
     rows = []
     for label, rel in files:
-        path = os.path.join(HERE, rel.replace("/", os.sep))
+        path = os.path.join(ROOT, rel.replace("/", os.sep))
         if not os.path.isfile(path):
             print("跳过（不存在）:", rel)
             continue
@@ -117,7 +117,7 @@ def main():
     parser = argparse.ArgumentParser(description="批量提取放散7特征并做简单分类")
     parser.add_argument("--max-rows", type=int, default=200000,
                         help="每个文件最多读取的数据行数（默认 200000）")
-    parser.add_argument("--out", default=os.path.join(HERE, "results", "放散7_26维特征.csv"),
+    parser.add_argument("--out", default=os.path.join(ROOT, "results", "放散7_26维特征.csv"),
                         help="特征表输出路径")
     args = parser.parse_args()
 

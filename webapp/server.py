@@ -254,7 +254,7 @@ def _make_presets():
 PRESETS = _make_presets()
 PRESET_BY_ID = {p["id"]: p for p in PRESETS}
 
-# 放散7 的 8 个明确标注文件（与 compare_features.py 口径一致）
+# 放散7 的 8 个明确标注文件（与 scripts/analysis/compare_features.py 口径一致）
 BATCH_FILES = [
     ("正常", "old_files/放散7/底噪/VK2026731155713.csv"),
     ("正常", "old_files/放散7/底噪/VK2026731155731.csv"),

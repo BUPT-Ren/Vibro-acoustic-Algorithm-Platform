@@ -10,7 +10,7 @@ from scipy import signal as sg
 
 from vibroacoustic import denoise as dn
 from vibroacoustic import spectral_enhance as se
-from run_cwru_baseline import (
+from scripts.analysis.run_cwru_baseline import (
     FILES, GEOM, FAULT_KEYS, OUT_DIR, load_de,
 )
 
