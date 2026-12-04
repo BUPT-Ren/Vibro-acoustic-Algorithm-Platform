@@ -1,6 +1,6 @@
 # vibroacoustic 算法 Web 前端
 
-把 `vibroacoustic` 包里 42 个公开算法接口包装成浏览器里可以直接调用的 Web 页面：
+把 `vibroacoustic` 包里当前收录的 43 个算法入口、9 个分组包装成浏览器里可以直接调用的 Web 页面：
 选信号（合成 / 本地 CSV / 上传 CSV）→ 选算法 → 填参数 → 运行 → 看曲线 / 热力图 / 表格 / 完整流水线图。
 
 ## 运行
@@ -27,20 +27,152 @@ python webapp/server.py 9000
 
 - `GET /api/catalog` 算法目录（分组、参数、结果类型）
 - `GET /api/presets` 合成信号预设
-- `GET /api/datasets` 本地 `数据/` 目录里的 CSV 列表
+- `GET /api/datasets` 本地 `数据/` 目录里的数据文件列表（批量对比界面只展示 CSV）
 - `POST /api/upload` 上传 CSV（原始字节流）
 - `POST /api/preview` 物化信号并返回降采样波形
 - `POST /api/run` 执行算法，返回 JSON（摘要 + 可绘制数据）
+- `GET /api/batch/files` 默认载入的放散7 标注文件（正常 / 泄漏）
+- `POST /api/batch` 分析任意本地 CSV 列表，返回逐文件指标、对比摘要、图表数据与单阈值分类器
+- `POST /api/psd` 计算单边 PSD（Welch / 周期图 / 多窗谱 / Burg），支持 AIN1/AIN2、分段聚合与爆发段筛选
+- `GET /api/ai/status` 返回 AI 是否已配置、当前模型与服务地址
+- `POST /api/ai/analyze` 把当前结果的结构化摘要发送给 AI，并返回中文解读
+
+## 普通算法工作区
+
+- 信号来源支持合成信号、本地 CSV 和上传 CSV；
+- 真实数据可选择不处理、仅去除均值或去除均值 + 线性趋势；
+- 算法参数支持命名方案保存和加载；
+- 结果支持曲线、热力图、表格、文本和完整流水线图；
+- 每次成功运行进入浏览器运行历史，可回放参数和信号；
+- 结果可按类型导出 PNG、CSV、JSON 或 TXT。
+
+## 数据目录
+
+| 路径 | 说明 |
+| --- | --- |
+| `数据/old_files/放散7/` | 批量对比默认载入的放散7标注数据 |
+| `数据/山东燃气管网/过2个阀门/` | 双通道底噪与小泄漏数据 |
+| `数据/实验室/` | 单通道安静数据和双通道敲击数据 |
+| `数据/CWRU/12k_DE/` | CWRU 轴承数据及清单 |
+
+`数据/`、`results/` 和 `webapp/uploads/` 均不进入 Git。
+
+## 批量对比
+
+Web 页面“⑤ 批量对比”默认载入放散7 的 8 个标注文件，也可以按路径搜索并从本地 `数据/` 目录勾选任意 CSV。文件选择使用逐行复选框，普通单击即可连续多选，不依赖 Ctrl/Shift。添加后可逐项修改标签或移除，只运行勾选的文件，一次最多分析 20 个文件。功率谱支持 Welch、周期图、多窗谱和 Burg AR，并可按标签叠加对比；另一张图固定对比包络谱。批量运行后输出：
+
+标签可选“正常 / 泄漏 / 底噪 / 敲击 / 未标注”；`实验室/安静` 路径会自动标为底噪，`实验室/敲击` 会自动标为敲击。
+
+- 逐文件指标表（RMS、SNR、峭度、样本熵、频带能量占比、谱质心、包络主峰等）；
+- 按标签汇总的指标，以及分段 RMS、所选 PSD 算法、可选爆发段 PSD 和包络谱的同坐标对比图；
+- 双通道 CSV 的 AIN1/AIN2 是两个传感器；批量对比固定读取第一通道 AIN1（传感器 1），避免传感器差异混入工况比较。单独 PSD 模块仍可查看 AIN2；
+- 分段长度支持 0.5/1/2/5/10 秒；聚合支持均值、中位数、P95、最大值；
+- 批量任务区显示实时运行时长，完成后保留总耗时；
+- 爆发段支持 Top-k RMS 或 RMS 阈值筛选，留空阈值时自动使用中位数 + 5×MAD；
+- Welch 支持窗函数和分段点数；周期图支持窗函数；多窗谱自动使用 DPSS（NW=3.5、K=5）；Burg AR 支持 16/32/64 阶；
+- “每文件最大行数”限制可分析时长；要得到多段 RMS 曲线，最大行数必须覆盖对应秒数，留空则读取全部数据；
+- 可解释的单阈值分类器（留一交叉验证，样本少时仅作流程演示）；
+- 一键导出 CSV 特征表。
+
+SNR 使用分段稳健估计：最高 10% 分段 RMS 作为信号参考，最低 30% 分段 RMS 作为噪声参考，按 `20·log10(信号RMS/噪声RMS)` 计算；不足 2 个分段时显示 `—`。
+
+## PSD 分析
+
+本地数据或上传文件时会显示“PSD 分析”面板：
+
+- 方法：Welch、周期图、多窗谱、Burg AR；
+- 通道：AIN1 / AIN2（单通道 CSV 选 AIN2 会提示不支持）；
+- 分段长度与聚合：均值 / 中位数 / P95 / 最大值；
+- 爆发段模式：按当前分段长度计算 RMS，再按阈值筛选高能量段，适合间歇性泄漏；
+- 可选第二种方法叠加对比，图表支持缩放、平移、悬停读数与导出 PNG。
+
+## AI 结果解读
+
+页面底部“⑥ AI 结果解读”可分析当前算法、PSD 或批量对比结果。模型密钥只从后端环境变量或项目根目录的 `.env` 读取，不会写入前端。
+
+默认使用“简洁解读”，输出优先给结论和少量关键证据，避免逐项复述表格；也可切换为“技术评审”或“异常排查”风格。
+
+```powershell
+Copy-Item .env.example .env
+# 然后编辑 .env，填入实际密钥
+python webapp/server.py
+```
+
+`.env.example` 默认给出 DeepSeek 兼容配置：
+
+```text
+VIBRO_AI_API_KEY=你的密钥
+VIBRO_AI_BASE_URL=https://api.deepseek.com/v1
+VIBRO_AI_MODEL=deepseek-chat
+```
+
+也可以不创建 `.env`，改为在启动前设置同名环境变量；环境变量优先于 `.env`。
+
+`.env` 已加入 `.gitignore`。请求按 OpenAI 兼容的 `/chat/completions` 格式发送。只发送结果摘要、参数、指标和降采样曲线，不发送完整原始波形；最多保留约 8 万字符上下文。
+
+前端调用格式示例：
+
+```json
+{
+  "context": {
+    "type": "batch_comparison",
+    "channel": "AIN1",
+    "labels": ["底噪", "敲击"]
+  },
+  "question": "两类信号最主要的区别是什么？",
+  "style": "concise"
+}
+```
+
+`style` 可选 `concise`、`review`、`troubleshoot`。服务未配置密钥时，`/api/ai/status` 返回 `configured=false`，分析接口会给出明确提示。
+
+## 算法输入预处理
+
+左侧“算法输入预处理”控制普通算法和信号预览：
+
+- `自动`：真实 CSV/上传数据去除均值和线性趋势，合成信号不处理；
+- `不处理`：保留原始直流偏置和漂移；
+- `仅去除均值`：保留缓慢变化和低频趋势；
+- `去除均值 + 线性趋势`：适合真实振动冲击与频谱分析。
+
+结果摘要会明确显示实际采用的预处理。算法目录中的“去直流 + 去线性趋势”在自动模式下不会重复预处理。批量详细特征也基于去趋势信号计算，并额外保留“原始均值”作为传感器偏置/数据质量指标；默认分类器不把 `mean` 作为分类特征。
 
 ## 依赖说明
 
-- 核心算法只需 numpy / scipy（已具备）。
-- 小波类（`wavelet_denoise` / `cwt_scalogram` / `sst`）需要 PyWavelets，未安装时会给出明确提示：`pip install PyWavelets`。
-- EMD / VMD 需要 `EMD-signal`、`vmdpy`（当前环境已具备）。
-- CSV 流水线需要 pandas / matplotlib（已具备）。
+- 核心算法需要 numpy / scipy。
+- 一次性安装全部可选依赖：`python -m pip install -e ".[full]"`。
+- 小波类（`wavelet_denoise` / `cwt_scalogram` / `sst`）需要 PyWavelets，未安装时接口会给出明确提示。
+- EMD / VMD 分别需要 `EMD-signal`、`vmdpy`。
+- CSV 流水线、上传和批量分析需要 pandas，静态流水线图需要 matplotlib。
 
 ## 注意事项
 
 - 自研 FFT（`dft` / `fft_*` / `rfft` / `power_spectrum`）是为教学实现，长信号较慢，后端已自动把输入截断到安全长度。
 - `ssa`、`ewt` 在“成分数留空”时后端会取一个较小的默认值，避免大矩阵。
-- 真实采集 CSV 需满足 `pipeline.read_meta` 的格式：前 3 行元信息 + 两列“时间,信号”。
+- 真实采集 CSV 需满足 `pipeline.read_meta` 的格式：前 3 行元信息，数据列为单通道 `Time,AIN1` 或双通道 `Time,AIN1,AIN2`。
+- 单通道文件选择 AIN2 会返回“没有 AIN2”的明确错误。
+- 超大 CSV 建议设置“最大行数”和“目标采样率”，避免一次读取全部数据造成内存和计算压力。
+
+## 常见问题
+
+- **端口被占用**：改用 `python webapp/server.py 9000` 等其它端口。
+- **修改后端代码后行为没变化**：停止并重新运行 `python webapp/server.py`。
+- **修改前端后样式没变化**：按 `Ctrl+F5` 强制刷新；静态资源带有版本号缓存参数。
+- **AI 显示未配置**：确认项目根目录 `.env` 或同名环境变量中存在 `VIBRO_AI_API_KEY`，然后重启后端。
+- **PSD 或批量对比没有结果**：确认已选中本地 CSV、勾选参与分析的文件，并检查最大行数是否覆盖目标时长。
+
+## 开发检查
+
+```powershell
+python -m compileall -q vibroacoustic webapp
+python -c "import vibroacoustic"
+node --check webapp/static/app.js
+```
+
+启动后端后可快速检查算法目录：
+
+```powershell
+(Invoke-RestMethod http://127.0.0.1:8000/api/catalog).algorithms.Count
+```
+
+当前应返回 `43`。浏览器冒烟测试还应检查：算法运行、PSD 出图、批量对比、AI 状态接口和 `.env` 未进入 Git。

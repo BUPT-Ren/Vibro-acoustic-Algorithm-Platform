@@ -1,7 +1,7 @@
-# 信号处理算法源码（精简自包含）
+# vibroacoustic 算法子模块
 
 > 每个文件只保留算法核心实现，依赖仅 numpy / scipy（小波、CWT 额外依赖 pywt）。
-> 用途：读源码、复现、快速验证；生产环境可再结合 `reference_impls/` 中的成熟库做工程化。
+> 用途：读源码、复现、快速验证，并通过包接口或 Web 工作台调用。
 > 数据安全：这里只有算法代码，不含任何公司数据。
 
 ## 文件说明
@@ -16,17 +16,24 @@
 | `order_analysis.py` | 角域重采样、阶次谱 |
 | `interp.py` | 线性插值、自然三次样条（角域重采样用） |
 | `peak_detect.py` | 局部极大值峰值检测（height / distance） |
-| `features/extract.py`（工程版） | 26 维特征（时域 12 + 频域 9 + 包络谱 4 + 样本熵 1），`vibroacoustic` 不再重复 |
+| `features.py` | 26 维特征（时域 12 + 频域 9 + 包络谱 4 + 样本熵 1）与样本熵 |
 
 ## 快速验证
 
 ```powershell
-& 'C:\Users\pc\anaconda3\python.exe' -X utf8 vibroacoustic/fft.py
-& 'C:\Users\pc\anaconda3\python.exe' -X utf8 vibroacoustic/denoise.py
-& 'C:\Users\pc\anaconda3\python.exe' -X utf8 vibroacoustic/decompose.py
+python -X utf8 vibroacoustic/fft.py
+python -X utf8 vibroacoustic/basic_dsp.py
+python -X utf8 vibroacoustic/denoise.py
+python -X utf8 vibroacoustic/spectral_enhance.py
+python -X utf8 vibroacoustic/decompose.py
+python -X utf8 vibroacoustic/order_analysis.py
+python -X utf8 vibroacoustic/interp.py
+python -X utf8 vibroacoustic/peak_detect.py
+python -X utf8 vibroacoustic/features.py
 ```
 
 每个文件末尾都有 `if __name__ == "__main__":` 自测，运行即生成合成信号并打印结果。
+从项目根目录执行上述命令；Python 与依赖需已按根目录 README 安装。
 
 ## 算法出处速查
 

@@ -38,6 +38,7 @@ GROUPS = [
     "分解与时频 (decompose)",
     "阶比与插值 (order/interp)",
     "峰值检测 (peak_detect)",
+    "特征与诊断 (features)",
     "CSV 流水线 (pipeline)",
 ]
 
@@ -70,27 +71,27 @@ ALGORITHMS = [
     },
     {
         "id": "fft.hann", "group": "谱分析 (fft)", "module": "fft", "func": "hann",
-        "title": "汉宁窗", "desc": "旁瓣较低、主瓣较宽，通用谱分析首选。",
-        "input": "window", "result": "curve", "needs_fs": False,
-        "xlabel": "样本点", "ylabel": "窗值", "params": [
+        "title": "汉宁窗", "desc": "旁瓣较低、主瓣较宽；对信号加窗后两端平滑衰减到 0。",
+        "input": "window", "result": "signal", "needs_fs": False,
+        "xlabel": "时间 (s)", "ylabel": "幅值", "params": [
             _p("n", "窗长", "int", 256, min=1, max=65536),
             _p("sym", "对称窗", "bool", True),
         ],
     },
     {
         "id": "fft.hamming", "group": "谱分析 (fft)", "module": "fft", "func": "hamming",
-        "title": "汉明窗", "desc": "第一旁瓣比汉宁窗更低，两端不为零。",
-        "input": "window", "result": "curve", "needs_fs": False,
-        "xlabel": "样本点", "ylabel": "窗值", "params": [
+        "title": "汉明窗", "desc": "第一旁瓣比汉宁窗更低；加窗后两端保留约 0.08 的幅值。",
+        "input": "window", "result": "signal", "needs_fs": False,
+        "xlabel": "时间 (s)", "ylabel": "幅值", "params": [
             _p("n", "窗长", "int", 256, min=1, max=65536),
             _p("sym", "对称窗", "bool", True),
         ],
     },
     {
         "id": "fft.blackman", "group": "谱分析 (fft)", "module": "fft", "func": "blackman",
-        "title": "布莱克曼窗", "desc": "旁瓣最低、动态范围最大，主瓣最宽。",
-        "input": "window", "result": "curve", "needs_fs": False,
-        "xlabel": "样本点", "ylabel": "窗值", "params": [
+        "title": "布莱克曼窗", "desc": "旁瓣最低、动态范围最大；加窗后两端衰减更陡。",
+        "input": "window", "result": "signal", "needs_fs": False,
+        "xlabel": "时间 (s)", "ylabel": "幅值", "params": [
             _p("n", "窗长", "int", 256, min=1, max=65536),
             _p("sym", "对称窗", "bool", True),
         ],
@@ -363,6 +364,14 @@ ALGORITHMS = [
         ],
     },
 
+    # ------------------------------------------------------------- features
+    {
+        "id": "features.extract_features", "group": "特征与诊断 (features)", "module": "features", "func": "extract_features",
+        "title": "26 维特征提取", "desc": "时域 12 + 频域 9 + 包络谱 4 + 样本熵 1，用于后续分类诊断。",
+        "input": "signal", "result": "table", "needs_fs": True, "max_n": 2000000,
+        "xlabel": "", "ylabel": "", "params": [],
+    },
+
     # -------------------------------------------------------------- pipeline
     {
         "id": "pipeline.read_meta", "group": "CSV 流水线 (pipeline)", "module": "pipeline", "func": "read_meta",
@@ -410,6 +419,7 @@ ALGORITHMS = [
             _p("seg_sec", "只取前 N 秒", "float", None, nullable=True, min=0.001),
             _p("decimate_fs", "目标采样率 (Hz)", "float", None, nullable=True, min=1.0),
             _p("max_rows", "最多读取行数", "int", None, nullable=True, min=1),
+            _p("env_max_hz", "包络谱上限 (Hz)", "float", None, nullable=True, min=1.0),
         ],
     },
 ]
@@ -429,34 +439,39 @@ BRIEFS = {
     "fft.dft": {
         "brief": "按定义公式直接计算离散傅里叶变换，复杂度 O(n²)，仅适合短信号做教学对照。",
         "expect": "输出单边幅值谱（只显示 0~Nyquist），整周期采样的正弦会呈现一个干净的单一谱峰。",
+        "expect_real": "对真实采集数据，谱峰位置反映实际频率成分；可能出现多峰、展宽和宽带噪声底，属正常现象。",
     },
     "fft.fft_recursive": {
         "brief": "Cooley-Tukey 递归 FFT，按奇偶分治再蝶形合并，复杂度 O(n log n)。",
         "expect": "单边幅值谱峰值位于信号主频处，结果与 numpy.fft 一致。",
+        "expect_real": "真实数据的单边幅值谱会显示实际频率成分；受截断长度影响，峰值可能展宽。",
     },
     "fft.fft_iterative": {
         "brief": "位反转重排 + 蝶形合并的迭代 FFT，避免递归开销，速度更快。",
         "expect": "单边幅值谱峰值位于信号主频处，与递归版结果一致。",
+        "expect_real": "真实数据的单边幅值谱会显示实际频率成分；受截断长度影响，峰值可能展宽。",
     },
     "fft.rfft": {
         "brief": "实信号 FFT，只保留 DC 到 Nyquist 的正频率半谱，用于功率谱/包络谱。",
         "expect": "得到正频率半谱，主峰位于信号频率成分处。",
+        "expect_real": "真实数据的正频率半谱会显示实际频率成分，并伴随宽带噪声底。",
     },
     "fft.hann": {
-        "brief": "汉宁窗，旁瓣较低、主瓣较宽，是通用谱分析的首选窗。",
-        "expect": "输出一条两端为 0、中间为 1 的平滑窗曲线。",
+        "brief": "汉宁窗，旁瓣较低、主瓣较宽；对信号加窗后两端平滑衰减到 0。",
+        "expect": "对当前信号前 n 点施加汉宁窗，得到两端衰减、中间保持原幅值的加窗波形。",
     },
     "fft.hamming": {
-        "brief": "汉明窗，第一旁瓣比汉宁窗更低，两端不为零。",
-        "expect": "输出一条两端约 0.08、中间为 1 的窗曲线。",
+        "brief": "汉明窗，第一旁瓣比汉宁窗更低；加窗后两端保留约 0.08 的幅值。",
+        "expect": "对当前信号前 n 点施加汉明窗，得到两端约 0.08 倍幅值的加窗波形。",
     },
     "fft.blackman": {
-        "brief": "布莱克曼窗，旁瓣最低、动态范围最大，但主瓣最宽。",
-        "expect": "输出一条两端为 0、中间为 1 的窗曲线，过渡更陡。",
+        "brief": "布莱克曼窗，旁瓣最低、动态范围最大；加窗后两端衰减更陡。",
+        "expect": "对当前信号前 n 点施加布莱克曼窗，得到两端衰减更陡的加窗波形。",
     },
     "fft.power_spectrum": {
         "brief": "加窗单边功率谱：加窗 → FFT → 幅值平方 → 按窗能量归一化。",
         "expect": "在信号主频处出现功率谱峰，峰的位置对应信号主要能量频率。",
+        "note": "单段加窗谱本来就是用来看短时窗内频谱的，毛刺多是正常的。",
     },
 
     "basic_dsp.stft": {
@@ -577,6 +592,11 @@ BRIEFS = {
         "expect": "在信号上标记出满足条件的峰值位置。",
     },
 
+    "features.extract_features": {
+        "brief": "提取 26 维特征：时域 12 + 频域 9 + 包络谱 4 + 样本熵 1。",
+        "expect": "输出一张 26 维特征表，可保存后用于正常/泄漏或故障类型分类。",
+    },
+
     "pipeline.read_meta": {
         "brief": "读取 CSV 前 3 行元信息（采样率、时间、通道、列名）。",
         "expect": "返回采样率、起始时间、通道标定与列名。",
@@ -599,9 +619,64 @@ BRIEFS = {
     },
     "pipeline.analyze": {
         "brief": "一键完整流水线：读取 → 去趋势 → Welch PSD → 包络谱 → 倒谱 → Kurtogram → 出图。",
-        "expect": "输出统计信息、谱峰与频带能量，并生成 3×2 子图。",
+        "expect": "输出统计信息、谱峰与频带能量，并生成 3×2 子图；包络谱默认只显示 0–2 kHz，大频率范围用 kHz。",
     },
 }
+
+
+# 真实采集数据下的预期说明（补充到 BRIEFS，合成信号仍用 expect）
+REAL_EXPECT = {
+    "fft.hann": "对真实信号前 n 点施加汉宁窗，两端衰减到 0；加窗可抑制频谱泄漏。",
+    "fft.hamming": "对真实信号前 n 点施加汉明窗，两端保留约 0.08 倍幅值。",
+    "fft.blackman": "对真实信号前 n 点施加布莱克曼窗，两端衰减更陡，适合强动态范围分析。",
+    "fft.power_spectrum": "真实数据的单段加窗谱会呈现多峰和宽带噪声底；毛刺多属正常，平滑估计建议用 Welch PSD。",
+
+    "basic_dsp.stft": "真实数据的时频图会显示随时间变化的频率结构；分辨率由帧长和重叠决定。",
+    "basic_dsp.autocorr": "真实数据的自相关受噪声影响；周期成分在对应滞后处出峰，噪声集中在零滞后。",
+    "basic_dsp.cross_corr": "真实数据的互相关峰值对应两路信号的时延；噪声和非平稳会削弱峰。",
+    "basic_dsp.welch_psd": "真实数据的 Welch 谱显示实际频率成分和噪声底；分段平均比单段谱更平稳。",
+    "basic_dsp.lfilter": "真实数据经 IIR 滤波后通带内保留、带外衰减；注意滤波器稳定性。",
+    "basic_dsp.fir_filter": "真实数据经 FIR 卷积后保留线性相位；阶数越高过渡带越陡、延迟越大。",
+
+    "denoise.detrend_demean": "真实数据去趋势后去掉直流和缓慢漂移；若漂移本身是感兴趣成分需谨慎。",
+    "denoise.hampel_filter": "真实数据的孤立脉冲会被局部中位数替换；连续冲击可能被保留。",
+    "denoise.bandpass": "真实数据带通后只保留通带成分；上下限选择直接影响结果。",
+    "denoise.denoise_svd": "真实数据经 SVD 去噪后主成分保留、随机噪声削弱；保留成分数影响平滑度。",
+    "denoise.wavelet_denoise": "真实数据经小波阈值去噪后噪声被削弱；软阈值更平滑，硬阈值保冲击。",
+    "denoise.ssa": "真实数据的 SSA 成分对应趋势、周期和噪声；成分数越多细节越多，也可能带入噪声。",
+
+    "spectral_enhance.hilbert_envelope": "真实数据的包络会显示冲击/调制位置；噪声会抬高包络底。",
+    "spectral_enhance.bandpass": "真实数据带通后用于包络/选带；通带选择直接影响解调效果。",
+    "spectral_enhance.envelope_spectrum": "真实数据的包络谱在冲击重复频率/调制频率处出峰；噪声底和边带需结合实际判读。",
+    "spectral_enhance.real_cepstrum": "真实数据的倒谱把周期边带压缩成倒频域峰；噪声和非平稳会使峰变弱。",
+    "spectral_enhance.select_band_by_envelope_kurtosis": "真实数据会选出一个共振带；峭度最高不一定等于故障，需结合包络谱确认。",
+    "spectral_enhance.fast_kurtogram": "真实数据的候选带峭度差异可能不明显；最佳带需结合包络谱和工况判断。",
+
+    "decompose.emd_decompose": "真实数据的 EMD 可能产生更多 IMF 和模态混叠；峭度最大 IMF 不一定唯一。",
+    "decompose.vmd_component": "真实数据的 VMD 结果依赖 K/alpha；模态数过多会过分解，过少会漏成分。",
+    "decompose.cwt_scalogram": "真实数据的 CWT 时频图显示随时间变化的能量；尺度和噪声影响分辨率。",
+    "decompose.ewt": "真实数据的 EWT 频带由谱峰决定；噪声多时频带划分会更碎。",
+    "decompose.sst": "真实数据的 SST 脊线更集中；噪声和非平稳会影响瞬时频率估计。",
+
+    "order_analysis.angular_resample": "真实数据角域重采样需已知转速；转速误差会导致阶次漂移。",
+    "order_analysis.order_spectrum": "真实数据的阶次谱峰应落在稳定阶次；转速估计误差会影响阶次定位。",
+
+    "interp.linear_interp": "真实数据线性插值只改变采样密度，不增加新信息；适合平滑信号。",
+    "interp.natural_cubic_spline": "真实数据三次样条更平滑，但噪声大时可能产生过冲。",
+
+    "peak_detect.find_peaks": "真实数据峰值多且含噪声；建议设置 height/distance 抑制伪峰。",
+    "features.extract_features": "真实数据的 26 维特征反映当前工况；分类前需更多标注样本并做标准化。",
+
+    "pipeline.read_meta": "读取真实 CSV 的采样率、时间和通道信息；不同设备格式可能不同。",
+    "pipeline.load_signal": "读取真实 CSV 的信号列；长文件建议限制行数或抽取。",
+    "pipeline.decimate": "真实数据抽取后降低计算量；注意抗混叠和新的采样率。",
+    "pipeline.report_peaks": "真实数据的谱峰报告列出主峰；prominence/distance 影响检出数量。",
+    "pipeline.band_power_summary": "真实数据的频带能量占比反映能量分布；不同工况可直接对比。",
+    "pipeline.analyze": "真实数据输出去趋势后的 Welch/包络/倒谱/Kurtogram 结果；包络谱默认 0–2 kHz。",
+}
+
+for _aid, _text in REAL_EXPECT.items():
+    BRIEFS.setdefault(_aid, {}).setdefault("expect_real", _text)
 
 
 def get_brief(aid):

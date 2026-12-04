@@ -12,12 +12,35 @@ const state = {
   datasets: [],
   currentAlgo: null,
   currentSignal: { type: "synthetic", preset: "sine50" },
+  yScale: "auto",
+  lastPlot: null,
+  lastPeaks: null,
+  batchPayload: null,
+  batchItems: [],
+  batchDatasets: [],
+  batchPicked: new Set(),
+  batchVisiblePaths: [],
+  lastResult: null,
+  lastPsd: null,
+  lastPsdRequest: null,
+  history: [],
+  paramPresets: {},
+  aiUpdated: { algorithm: 0, psd: 0, batch: 0 },
 };
 
 const COLORS = [
   "#4f8cff", "#34d399", "#fbbf24", "#f87171", "#a78bfa",
   "#38bdf8", "#f472b6", "#a3e635", "#fb923c", "#818cf8",
 ];
+const BATCH_LABELS = ["正常", "泄漏", "底噪", "敲击", "未标注"];
+const batchTimer = { handle: null, startedAt: 0 };
+const PREPROCESS_OPTIONS = {
+  auto: { title: "自动预处理", meta: "真实数据去趋势，合成数据不处理", mark: "A" },
+  none: { title: "保留原信号", meta: "保留直流偏置和缓慢漂移", mark: "R" },
+  demean: { title: "仅去除均值", meta: "保留低频变化和缓慢趋势", mark: "μ" },
+  detrend: { title: "去均值 + 线性趋势", meta: "适合冲击、振动与频谱分析", mark: "↘" },
+};
+let enhancedSelectDocumentBound = false;
 
 const PLOT_BG = "#0d1526";
 const GRID = "#1e2b45";
@@ -31,6 +54,17 @@ function fmtNum(v) {
   if (a >= 10) return v.toFixed(2);
   if (a >= 0.1) return v.toFixed(3);
   return v.toExponential(2);
+}
+
+function fmtFreqTick(v) {
+  const value = Number(v);
+  if (!isFinite(value)) return "—";
+  if (Math.abs(value) >= 1e6) return fmtNum(value);
+  if (Math.abs(value) >= 1000) {
+    const scaled = value / 1000;
+    return (Number.isInteger(scaled) ? scaled.toFixed(0) : scaled.toFixed(1)) + "k";
+  }
+  return fmtNum(value);
 }
 
 async function jsonGet(path) {
@@ -78,6 +112,14 @@ async function init() {
     populateDatasets("");
     populateAlgos();
     bindEvents();
+    initPreprocess();
+    loadHistory();
+    renderHistory();
+    loadParamPresets();
+    renderParamPresets();
+    initBatch();
+    initPsd();
+    initAi();
     await refreshPreview();
   } catch (e) {
     $("#connStatus").textContent = "连接失败";
@@ -144,35 +186,86 @@ function populateDatasets(filter) {
 }
 
 function populateAlgos() {
-  const sel = $("#algoSelect");
-  sel.innerHTML = "";
+  const list = $("#algoList");
+  list.innerHTML = "";
   for (const g of state.groups) {
-    const grp = document.createElement("optgroup");
-    grp.label = g;
+    const gl = document.createElement("div");
+    gl.className = "combo-group-label";
+    gl.textContent = g;
+    list.appendChild(gl);
     for (const a of state.algorithms.filter((x) => x.group === g)) {
-      const opt = document.createElement("option");
-      opt.value = a.id;
-      opt.textContent = a.title;
-      grp.appendChild(opt);
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "combo-item";
+      item.dataset.id = a.id;
+      item.innerHTML =
+        '<span class="ci-title">' + a.title + "</span>" +
+        '<span class="ci-desc">' + (a.desc || "") + "</span>";
+      item.addEventListener("click", () => selectAlgo(a.id));
+      list.appendChild(item);
     }
-    sel.appendChild(grp);
   }
-  const first = state.algorithms[0];
-  sel.value = first ? first.id : "";
-  onAlgoChange();
+  if (state.algorithms.length) selectAlgo(state.algorithms[0].id);
 }
 
 function populateAlgosFallback() {
-  const sel = $("#algoSelect");
-  sel.innerHTML = '<option value="">（后端未连接）</option>';
+  $("#algoTitle").textContent = "后端未连接";
+  $("#algoGroup").textContent = "";
+  $("#algoList").innerHTML = "";
 }
 
 function onAlgoChange() {
-  const id = $("#algoSelect").value;
-  state.currentAlgo = state.algorithms.find((a) => a.id === id) || null;
   $("#algoDesc").textContent = state.currentAlgo ? state.currentAlgo.desc || "" : "";
   renderParams();
+  renderParamPresets();
   updateBrief();
+}
+
+function selectAlgo(id) {
+  state.currentAlgo = state.algorithms.find((a) => a.id === id) || null;
+  if (state.currentAlgo) {
+    $("#algoTitle").textContent = state.currentAlgo.title;
+    $("#algoGroup").textContent = state.currentAlgo.group;
+  }
+  document.querySelectorAll(".combo-item").forEach((it) => {
+    it.classList.toggle("active", it.dataset.id === id);
+  });
+  closeAlgoMenu();
+  onAlgoChange();
+}
+
+function openAlgoMenu() {
+  $("#algoMenu").classList.remove("hidden");
+  $("#algoTrigger").classList.add("open");
+  $("#algoSearch").value = "";
+  filterAlgoMenu();
+  $("#algoSearch").focus();
+}
+
+function closeAlgoMenu() {
+  $("#algoMenu").classList.add("hidden");
+  $("#algoTrigger").classList.remove("open");
+}
+
+function toggleAlgoMenu() {
+  if ($("#algoMenu").classList.contains("hidden")) openAlgoMenu();
+  else closeAlgoMenu();
+}
+
+function filterAlgoMenu() {
+  const kw = $("#algoSearch").value.trim().toLowerCase();
+  document.querySelectorAll(".combo-item").forEach((it) => {
+    it.classList.toggle("hidden", !it.textContent.toLowerCase().includes(kw));
+  });
+  document.querySelectorAll(".combo-group-label").forEach((gl) => {
+    let visible = false;
+    let n = gl.nextElementSibling;
+    while (n && !n.classList.contains("combo-group-label")) {
+      if (!n.classList.contains("hidden")) { visible = true; break; }
+      n = n.nextElementSibling;
+    }
+    gl.classList.toggle("hidden", !visible);
+  });
 }
 
 function currentSignalInfo() {
@@ -191,6 +284,62 @@ function currentSignalInfo() {
   return { label: "", feature: "" };
 }
 
+function displayHint(a) {
+  if (!a) return "";
+  const f = a.func;
+  if (["dft", "fft_recursive", "fft_iterative", "rfft"].indexOf(f) >= 0) {
+    const t = yScaleText(a);
+    const isReal = state.currentSignal.type === "csv" || state.currentSignal.type === "upload";
+    let noise;
+    if (isReal) {
+      noise = t.indexOf("对数") >= 0
+        ? "真实数据存在宽带噪声底，对数下可看清底噪"
+        : "真实数据存在宽带噪声底，线性下主要看主峰，可切对数看底噪";
+    } else {
+      noise = t.indexOf("对数") >= 0 ? "浮点噪声底会可见" : "浮点噪声底不可见";
+    }
+    return t + "；只显示 0~Nyquist 单边幅度谱，" + noise + "。";
+  }
+  if (["power_spectrum", "welch_psd", "envelope_spectrum", "order_spectrum"].indexOf(f) >= 0) {
+    return yScaleText(a) + "，以覆盖大的动态范围。";
+  }
+  if (["hann", "hamming", "blackman"].indexOf(f) >= 0) {
+    return "将窗函数施加到信号前 n 点，显示加窗后的波形（两端按窗形衰减）。";
+  }
+  if (a.result === "signal") {
+    return "波形只显示开头可读窗口：合成信号前 500 点、真实数据前 5000 点，摘要会标注。";
+  }
+  if (a.result === "multiline") {
+    return "各成分只显示开头可读窗口，摘要会标注；纵轴线性。";
+  }
+  if (a.result === "image") {
+    return "时频热力图：频率轴高频在上，幅度取对数色阶。";
+  }
+  if (a.result === "peaks") {
+    return "在波形上叠加峰值标记，纵轴线性。";
+  }
+  if (a.result === "table") return "以表格形式展示。";
+  if (a.result === "text") return "以文本输出展示。";
+  if (a.result === "pipeline") {
+    return "输出统计文本与 3×2 子图；包络谱默认缩放到 0–2 kHz（可用参数调整），大频率范围用 kHz。";
+  }
+  if (a.result === "curve") return "曲线图，纵轴按数据自动选择线性/对数。";
+  return "";
+}
+
+function yScaleText(a) {
+  const xl = a.xlabel || "";
+  const yl = a.ylabel || "";
+  const isSpectrum = /Hz|阶次/.test(xl);
+  if (!isSpectrum) return "";
+  let log;
+  if (state.yScale === "log") log = true;
+  else if (state.yScale === "linear") log = false;
+  else log = !/幅值\s*\|X\|/.test(yl);
+  const mode = state.yScale === "auto" ? "默认" : "手动";
+  return "纵轴：" + (log ? "对数" : "线性") + "（" + mode + "）";
+}
+
 function updateBrief() {
   const box = $("#algoBrief");
   if (!box) return;
@@ -206,8 +355,17 @@ function updateBrief() {
     const feat = info.feature ? " · " + info.feature : "";
     lines.push('<div class="brief-line"><span class="k">当前波形</span><strong>' + info.label + "</strong>" + feat + "</div>");
   }
-  if (b.expect) {
-    lines.push('<div class="brief-line"><span class="k">预期结果</span>' + b.expect + "</div>");
+  const isReal = state.currentSignal.type === "csv" || state.currentSignal.type === "upload";
+  const expectText = (isReal && b.expect_real) ? b.expect_real : b.expect;
+  if (expectText) {
+    lines.push('<div class="brief-line"><span class="k">预期结果</span>' + expectText + "</div>");
+  }
+  if (b.note) {
+    lines.push('<div class="brief-line"><span class="k">备注</span>' + b.note + "</div>");
+  }
+  const dh = displayHint(state.currentAlgo);
+  if (dh) {
+    lines.push('<div class="brief-line"><span class="k">显示方式</span>' + dh + "</div>");
   }
   box.innerHTML = lines.join("");
 }
@@ -303,6 +461,8 @@ function collectParams() {
 
 function currentSignalConfig() {
   const s = { ...state.currentSignal };
+  const preprocess = $("#preprocessMode");
+  if (preprocess) s.preprocess = preprocess.value;
   if (s.type === "csv") {
     const maxRows = $("#maxRows").value;
     const decimateFs = $("#decimateFs").value;
@@ -330,7 +490,7 @@ async function refreshPreview() {
     $("#previewStats").textContent =
       "长度 " + (data.n || 0) + " " + segNote + "  ·  fs " + fmtNum(data.fs) + " Hz\n" +
       "min " + fmtNum(st.min) + "  ·  max " + fmtNum(st.max) + "  ·  std " + fmtNum(st.std);
-    drawLine(canvas, [{ x: data.t, y: data.x, name: data.label || "信号" }], null, 160);
+    drawLine(canvas, [{ x: data.t, y: data.x, name: data.label || "信号" }], null, 160, false, false);
   } catch (e) {
     $("#previewMeta").textContent = "";
     $("#previewStats").textContent = "预览失败：" + e.message;
@@ -346,6 +506,13 @@ function bindEvents() {
     $("#tab-synthetic").classList.toggle("hidden", tab !== "synthetic");
     $("#tab-dataset").classList.toggle("hidden", tab !== "dataset");
     $("#tab-upload").classList.toggle("hidden", tab !== "upload");
+    const showDataTools = tab === "dataset" || tab === "upload";
+    $("#batchCard").classList.toggle("hidden", !showDataTools);
+    $("#psdCard").classList.toggle("hidden", !showDataTools);
+    updatePreprocessHint();
+    if (showDataTools) {
+      $("#psdCard").scrollIntoView({ behavior: "smooth", block: "start" });
+    }
   }));
 
   $("#datasetSelect").addEventListener("change", async () => {
@@ -378,8 +545,155 @@ function bindEvents() {
     if (f) handleFile(f);
   });
 
-  $("#algoSelect").addEventListener("change", onAlgoChange);
-  $("#runBtn").addEventListener("click", run);
+  $("#algoTrigger").addEventListener("click", (e) => {
+    e.stopPropagation();
+    toggleAlgoMenu();
+  });
+  $("#algoSearch").addEventListener("click", (e) => e.stopPropagation());
+  $("#algoSearch").addEventListener("input", filterAlgoMenu);
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest("#algoCombo")) closeAlgoMenu();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeAlgoMenu();
+  });
+  $("#runBtn").addEventListener("click", () => run(false));
+  $("#clearHistoryBtn").addEventListener("click", () => {
+    state.history = [];
+    saveHistory();
+    renderHistory();
+  });
+  $("#exportPngBtn").addEventListener("click", exportPng);
+  $("#exportDataBtn").addEventListener("click", exportData);
+  $("#savePresetBtn").addEventListener("click", saveParamPreset);
+  $("#loadPresetBtn").addEventListener("click", loadParamPreset);
+  document.querySelectorAll("#scaleToggle button").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.yScale = b.dataset.scale;
+      document.querySelectorAll("#scaleToggle button").forEach((x) => {
+        x.classList.toggle("active", x === b);
+      });
+      drawCurrentPlot();
+      updateBrief();
+    });
+  });
+}
+
+function initPreprocess() {
+  const select = $("#preprocessMode");
+  if (!select) return;
+  const trigger = $("#preprocessTrigger");
+  const menu = $("#preprocessMenu");
+  const options = Array.from(menu.querySelectorAll(".preprocess-option"));
+  select.addEventListener("change", () => {
+    updatePreprocessHint();
+    refreshPreview();
+  });
+  trigger.addEventListener("click", () => {
+    if (menu.classList.contains("hidden")) openPreprocessMenu(false);
+    else closePreprocessMenu(true);
+  });
+  trigger.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      closePreprocessMenu(true);
+      return;
+    }
+    if (["Enter", " ", "ArrowDown", "ArrowUp"].indexOf(event.key) >= 0) {
+      event.preventDefault();
+      openPreprocessMenu(true, event.key === "ArrowUp");
+    }
+  });
+  options.forEach((option, index) => {
+    option.addEventListener("click", () => {
+      setPreprocessMode(option.dataset.value, true);
+      closePreprocessMenu(true);
+    });
+    option.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closePreprocessMenu(true);
+      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        const delta = event.key === "ArrowDown" ? 1 : -1;
+        options[(index + delta + options.length) % options.length].focus();
+      } else if (event.key === "Home" || event.key === "End") {
+        event.preventDefault();
+        options[event.key === "Home" ? 0 : options.length - 1].focus();
+      } else if (event.key === "Tab") {
+        closePreprocessMenu(false);
+      }
+    });
+  });
+  document.addEventListener("click", (event) => {
+    if (!event.target.closest("#preprocessSelect")) closePreprocessMenu(false);
+  });
+  updatePreprocessHint();
+}
+
+function syncPreprocessCombo() {
+  const select = $("#preprocessMode");
+  if (!select) return;
+  const value = select.value;
+  const info = PREPROCESS_OPTIONS[value] || PREPROCESS_OPTIONS.auto;
+  $("#preprocessTitle").textContent = info.title;
+  $("#preprocessMeta").textContent = info.meta;
+  $("#preprocessMark").textContent = info.mark;
+  document.querySelectorAll(".preprocess-option").forEach((option) => {
+    const selected = option.dataset.value === value;
+    option.classList.toggle("is-selected", selected);
+    option.setAttribute("aria-selected", String(selected));
+  });
+}
+
+function setPreprocessMode(value, refresh) {
+  const select = $("#preprocessMode");
+  if (!select || !PREPROCESS_OPTIONS[value]) return;
+  select.value = value;
+  syncPreprocessCombo();
+  updatePreprocessHint();
+  if (refresh) refreshPreview();
+}
+
+function openPreprocessMenu(focusOption, preferLast) {
+  const menu = $("#preprocessMenu");
+  const trigger = $("#preprocessTrigger");
+  const value = $("#preprocessMode").value;
+  menu.classList.remove("hidden");
+  trigger.classList.add("open");
+  trigger.setAttribute("aria-expanded", "true");
+  if (focusOption) {
+    const options = Array.from(menu.querySelectorAll(".preprocess-option"));
+    const selected = options.find((option) => option.dataset.value === value);
+    (preferLast ? options[options.length - 1] : (selected || options[0])).focus();
+  }
+}
+
+function closePreprocessMenu(returnFocus) {
+  $("#preprocessMenu").classList.add("hidden");
+  $("#preprocessTrigger").classList.remove("open");
+  $("#preprocessTrigger").setAttribute("aria-expanded", "false");
+  if (returnFocus) $("#preprocessTrigger").focus();
+}
+
+function updatePreprocessHint() {
+  const select = $("#preprocessMode");
+  const hint = $("#preprocessHint");
+  if (!select || !hint) return;
+  const activeTab = $("#sigTabs button.active");
+  const isReal = activeTab && activeTab.dataset.tab !== "synthetic";
+  const mode = select.value;
+  if (mode === "auto") {
+    hint.textContent = isReal
+      ? "真实数据：去除均值和线性趋势"
+      : "合成信号：保持原始信号";
+  } else if (mode === "demean") {
+    hint.textContent = "去除均值，保留低频趋势";
+  } else if (mode === "detrend") {
+    hint.textContent = "去除均值和缓慢漂移";
+  } else {
+    hint.textContent = "保留原始直流偏置和漂移";
+  }
+  syncPreprocessCombo();
 }
 
 async function handleFile(f) {
@@ -406,7 +720,7 @@ async function handleFile(f) {
   }
 }
 
-async function run() {
+async function run(isReplay) {
   if (!state.currentAlgo) return;
   if (isFileProtocol()) {
     $("#summaryBox").innerHTML = "<strong>请先启动后端：</strong>运行 <code>python webapp\\server.py</code> 后访问 http://127.0.0.1:8000";
@@ -430,6 +744,7 @@ async function run() {
     status.textContent = "耗时 " + data.elapsed_ms + " ms";
     status.className = "ok";
     renderResult(data);
+    if (!isReplay) pushHistory(data);
   } catch (e) {
     status.textContent = "运行失败";
     status.className = "err";
@@ -446,8 +761,14 @@ function renderResult(data) {
   const meta = [];
   if (data.label) meta.push("信号：" + data.label);
   if (data.fs != null) meta.push("fs " + fmtNum(data.fs) + " Hz");
-  if (data.n != null) meta.push("长度 " + data.n);
-  if (data.n0 != null && data.n0 !== data.n) meta.push("原始 " + data.n0);
+  if (data.n != null) {
+    if (data.n0 != null && data.n0 !== data.n) {
+      meta.push("长度 " + data.n + "（已截断，原始 " + data.n0 + "）");
+    } else {
+      meta.push("长度 " + data.n);
+    }
+  }
+  if (data.preprocess_label) meta.push("预处理：" + data.preprocess_label);
   meta.push("耗时 " + data.elapsed_ms + " ms");
   const plot = data.plot || {};
   const lines = [];
@@ -455,22 +776,76 @@ function renderResult(data) {
   for (const s of plot.summary || []) lines.push(s);
   $("#summaryBox").innerHTML = lines.join("<br>") || "（无摘要）";
 
+  state.lastPlot = plot;
+  state.lastPeaks = (plot.kind === "peaks") ? plot.peaks : null;
+  state.lastResult = data;
+  markAiResult("algorithm");
+  const canPng = ["line", "peaks", "image"].indexOf(plot.kind) >= 0
+    || (plot.kind === "pipeline" && !!plot.png);
+  $("#exportPngBtn").classList.toggle("hidden", !canPng);
+  $("#exportDataBtn").classList.remove("hidden");
+  drawCurrentPlot();
+}
+
+function effectiveYLog(plot) {
+  if (state.yScale === "log") return true;
+  if (state.yScale === "linear") return false;
+  const xl = (plot.series && plot.series[0] && plot.series[0].xlabel) || "";
+  const yl = (plot.series && plot.series[0] && plot.series[0].ylabel) || "";
+  // 纯 FFT 幅度谱（教学用）默认线性，避免把 1e-12 的数值噪声底放大成“噪声”；
+  // 功率谱/包络谱/阶次谱等物理量默认对数。
+  const isPureMag = /幅值\s*\|X\|/.test(yl);
+  return /Hz|阶次/.test(xl) && !isPureMag;
+}
+
+function drawCurrentPlot() {
+  const plot = state.lastPlot || {};
   $("#plotWrap").innerHTML = "";
   $("#tableWrap").innerHTML = "";
   $("#textOut").classList.add("hidden");
   $("#textOut").textContent = "";
 
   const kind = plot.kind;
-  if (kind === "line" || kind === "peaks") {
+  const isCurve = kind === "line" || kind === "peaks";
+  const yLog = isCurve ? effectiveYLog(plot) : false;
+  $("#scaleToggle").classList.toggle("hidden", !isCurve);
+  const yNote = $("#yScaleNote");
+  if (isCurve) {
+    yNote.textContent = yLog ? "纵轴：对数" : "纵轴：线性";
+    yNote.classList.remove("hidden");
     const canvas = document.createElement("canvas");
     $("#plotWrap").appendChild(canvas);
-    drawLine(canvas, plot.series || [], kind === "peaks" ? plot.peaks : null);
+    drawLine(canvas, plot.series || [], state.lastPeaks, 320, yLog, true);
+    const toolbar = document.createElement("div");
+    toolbar.className = "plot-toolbar";
+    const hint = document.createElement("span");
+    hint.className = "plot-hint";
+    hint.textContent = "滚轮缩放横轴 · Shift+滚轮缩放纵轴 · 拖动平移 · 悬停读数";
+    const reset = document.createElement("button");
+    reset.type = "button";
+    reset.className = "mini-btn";
+    reset.textContent = "复位视图";
+    reset.addEventListener("click", () => {
+      const chart = canvas._chart;
+      if (!chart) return;
+      chart.view = { min: chart.dataMin, max: chart.dataMax };
+      chart.yView = null;
+      chart.hover = null;
+      renderLineChart(canvas);
+    });
+    toolbar.appendChild(hint);
+    toolbar.appendChild(reset);
+    $("#plotWrap").appendChild(toolbar);
   } else if (kind === "image") {
+    yNote.classList.add("hidden");
     const canvas = document.createElement("canvas");
     $("#plotWrap").appendChild(canvas);
     drawImage(canvas, plot);
   } else if (kind === "table") {
+    yNote.classList.add("hidden");
     renderTable(plot);
+  } else {
+    yNote.classList.add("hidden");
   }
 
   if (plot.text) {
@@ -478,24 +853,67 @@ function renderResult(data) {
     $("#textOut").classList.remove("hidden");
   }
   if (kind === "pipeline") {
+    if (plot.charts && plot.charts.length) {
+      const hint = document.createElement("div");
+      hint.className = "plot-hint";
+      hint.textContent = "5 张子图均可交互：滚轮缩放横轴 · Shift+滚轮缩放纵轴 · 拖动平移 · 双击复位";
+      $("#plotWrap").appendChild(hint);
+      const grid = document.createElement("div");
+      grid.className = "pipeline-grid";
+      $("#plotWrap").appendChild(grid);
+      for (const c of plot.charts) {
+        const card = document.createElement("div");
+        card.className = "pipeline-chart";
+        const head = document.createElement("div");
+        head.className = "pipeline-chart-head";
+        const title = document.createElement("div");
+        title.className = "pipeline-chart-title";
+        title.textContent = c.title;
+        const canvas = document.createElement("canvas");
+        const reset = document.createElement("button");
+        reset.type = "button";
+        reset.className = "mini-btn";
+        reset.textContent = "复位";
+        reset.addEventListener("click", () => {
+          const chart = canvas._chart;
+          if (!chart) return;
+          chart.view = { min: chart.dataMin, max: chart.dataMax };
+          chart.yView = null;
+          chart.hover = null;
+          renderLineChart(canvas);
+        });
+        head.appendChild(title);
+        head.appendChild(reset);
+        card.appendChild(head);
+        card.appendChild(canvas);
+        grid.appendChild(card);
+        drawLine(canvas, c.series || [], null, 240, !!c.yLog, true, !!c.xLog);
+      }
+    }
     if (plot.png) {
+      const details = document.createElement("details");
+      details.className = "pipeline-static";
+      const summary = document.createElement("summary");
+      summary.textContent = "静态总图（可下载）";
+      details.appendChild(summary);
       const img = document.createElement("img");
       img.src = plot.png;
       img.className = "pipeline-img";
-      $("#plotWrap").appendChild(img);
-    }
-    if (plot.text) {
-      $("#textOut").textContent = plot.text;
-      $("#textOut").classList.remove("hidden");
+      details.appendChild(img);
+      $("#plotWrap").appendChild(details);
     }
   }
 }
 
 function renderTable(plot) {
+  renderTableInto("#tableWrap", plot.columns || [], plot.rows || []);
+}
+
+function renderTableInto(sel, columns, rows) {
   const table = document.createElement("table");
   const thead = document.createElement("thead");
   const tr = document.createElement("tr");
-  for (const c of plot.columns || []) {
+  for (const c of columns) {
     const th = document.createElement("th");
     th.textContent = c;
     tr.appendChild(th);
@@ -503,29 +921,1531 @@ function renderTable(plot) {
   thead.appendChild(tr);
   table.appendChild(thead);
   const tbody = document.createElement("tbody");
-  for (const row of plot.rows || []) {
+  for (const row of rows) {
     const r = document.createElement("tr");
     for (const cell of row) {
       const td = document.createElement("td");
-      td.textContent = typeof cell === "number" ? fmtNum(cell) : String(cell);
+      td.textContent = cell === null || cell === undefined ||
+        (typeof cell === "number" && !isFinite(cell))
+        ? "—"
+        : (typeof cell === "number" ? fmtNum(cell) : String(cell));
       r.appendChild(td);
     }
     tbody.appendChild(r);
   }
   table.appendChild(tbody);
-  $("#tableWrap").appendChild(table);
+  $(sel).appendChild(table);
+}
+
+async function initBatch() {
+  try {
+    const [batch, ds] = await Promise.all([
+      jsonGet("api/batch/files"),
+      jsonGet("api/datasets"),
+    ]);
+    state.batchDatasets = (ds.datasets || []).filter(
+      (d) => (d.path || "").toLowerCase().endsWith(".csv")
+    );
+    state.batchItems = (batch.files || []).map((f) => ({
+      path: f.path, name: f.path, label: f.label, checked: true,
+    }));
+    renderBatchFiles();
+    renderBatchDatasets("");
+    document.querySelectorAll("#batchCard select:not(.bf-label-select)")
+      .forEach((select) => enhanceNativeSelect(select));
+    $("#batchRunBtn").addEventListener("click", runBatch);
+    $("#batchExportBtn").addEventListener("click", exportBatchCsv);
+    $("#batchSearch").addEventListener("input", () => renderBatchDatasets($("#batchSearch").value));
+    $("#batchAddBtn").addEventListener("click", addBatchFiles);
+    $("#batchSelectAllBtn").addEventListener("click", selectAllVisibleBatchFiles);
+    $("#batchClearSelBtn").addEventListener("click", clearBatchSelection);
+    [
+      "#batchPsdMethod", "#batchPsdSegment",
+      "#batchPsdAggregate", "#batchPsdWindow", "#batchPsdNperseg",
+      "#batchPsdBurgOrder", "#batchBurstStrategy", "#batchBurstTopK",
+      "#batchBurstThreshold",
+    ].forEach((selector) => {
+      $(selector).addEventListener("change", updateBatchPsdControls);
+      $(selector).addEventListener("input", updateBatchPsdControls);
+    });
+    updateBatchPsdControls();
+  } catch (e) {
+    $("#batchStatus").textContent = "批量文件加载失败：" + e.message;
+  }
+}
+
+function updateBatchPsdControls() {
+  const method = $("#batchPsdMethod").value;
+  const isWelch = method === "welch";
+  const isSpectralWindow = method === "welch" || method === "periodogram";
+  const burstMode = $("#batchBurstStrategy").value;
+  $("#batchPsdWindow").disabled = !isSpectralWindow;
+  $("#batchPsdNperseg").disabled = !isWelch;
+  $("#batchPsdBurgOrder").disabled = method !== "burg";
+  $("#batchBurstTopK").disabled = burstMode !== "topk";
+  $("#batchBurstThreshold").disabled = burstMode !== "threshold";
+  ["#batchPsdWindow", "#batchPsdNperseg", "#batchPsdBurgOrder"].forEach((selector) => {
+    const select = $(selector);
+    if (select && select._enhancedSync) select._enhancedSync();
+  });
+  const help = {
+    welch: "Welch：分段加窗平均，方差较低，适合常规底噪与泄漏对比。每段点数和窗函数生效。",
+    periodogram: "周期图：整段一次估计，频率分辨率高但谱线毛刺明显。窗函数生效，每段点数不适用。",
+    multitaper: "多窗谱：自动使用 DPSS（NW=3.5，K=5）多窗平均，频谱泄漏较小；窗函数和分段点数不适用。",
+    burg: "Burg AR：参数化谱，阶数越高峰越尖，也更易出现虚假峰；窗函数和分段点数不适用。",
+  };
+  const burst = burstMode === "topk"
+    ? "Top-" + ($("#batchBurstTopK").value || "3") + " RMS"
+    : (burstMode === "threshold" ? "RMS 阈值" : "不单独对比");
+  const aggregate = $("#batchPsdAggregate").selectedOptions[0].textContent;
+  $("#batchPsdMethodHelp").textContent = (help[method] || "") +
+    " 当前：AIN1 · " +
+    $("#batchPsdSegment").value + " s/段 · " + aggregate + " · 爆发段 " + burst + "。";
+}
+
+function initPsd() {
+  const burst = $("#psdBurst");
+  const thr = $("#psdBurstThreshold");
+  if (!burst || !thr) return;
+  document.querySelectorAll("#psdCard select").forEach(enhanceNativeSelect);
+  thr.disabled = true;
+  burst.addEventListener("change", () => {
+    thr.disabled = !burst.checked;
+  });
+  $("#psdRunBtn").addEventListener("click", runPsd);
+}
+
+function enhanceNativeSelect(select, config) {
+  if (select.dataset.enhanced === "true") return;
+  config = config || {};
+  select.dataset.enhanced = "true";
+  const field = select.parentElement;
+  const fieldLabel = field ? field.querySelector("label") : null;
+  const labelText = config.label ||
+    (fieldLabel ? fieldLabel.textContent.trim() : "请选择");
+  const wrapper = document.createElement("div");
+  wrapper.className = "enhanced-select";
+  if (config.compact) wrapper.classList.add("is-compact");
+  select.parentNode.insertBefore(wrapper, select);
+  wrapper.appendChild(select);
+  select.classList.add("enhanced-select-native");
+  select.tabIndex = -1;
+  select.setAttribute("aria-hidden", "true");
+
+  const trigger = document.createElement("button");
+  trigger.type = "button";
+  trigger.className = "enhanced-select-trigger";
+  trigger.setAttribute("aria-haspopup", "listbox");
+  trigger.setAttribute("aria-expanded", "false");
+  trigger.setAttribute("aria-label", labelText);
+  trigger.innerHTML =
+    '<span class="enhanced-select-value"></span><span class="enhanced-select-caret">⌄</span>';
+  const valueNode = trigger.querySelector(".enhanced-select-value");
+
+  const menu = document.createElement("div");
+  menu.className = "enhanced-select-menu hidden";
+  if (config.compact) menu.classList.add("is-compact-menu");
+  menu.setAttribute("role", "listbox");
+  menu.setAttribute("aria-label", labelText);
+  const options = [];
+  Array.from(select.options).forEach((nativeOption) => {
+    const option = document.createElement("button");
+    option.type = "button";
+    option.className = "enhanced-select-option";
+    option.setAttribute("role", "option");
+    option.dataset.value = nativeOption.value;
+    option.innerHTML = "<span></span><span class=\"enhanced-select-check\">✓</span>";
+    option.firstElementChild.textContent = nativeOption.textContent;
+    option.disabled = nativeOption.disabled;
+    menu.appendChild(option);
+    options.push(option);
+  });
+  if (select.title) {
+    const note = document.createElement("div");
+    note.className = "enhanced-select-note";
+    note.textContent = select.title;
+    menu.appendChild(note);
+  }
+  wrapper.appendChild(trigger);
+  wrapper.appendChild(menu);
+
+  function sync() {
+    const selected = select.options[select.selectedIndex];
+    valueNode.textContent = selected ? selected.textContent : "";
+    options.forEach((option) => {
+      const active = option.dataset.value === select.value;
+      option.classList.toggle("is-selected", active);
+      option.setAttribute("aria-selected", String(active));
+    });
+    trigger.disabled = select.disabled;
+  }
+  select._enhancedSync = sync;
+  wrapper._enhancedMenu = menu;
+  wrapper._enhancedTrigger = trigger;
+
+  function close(returnFocus) {
+    closeEnhancedSelect(wrapper);
+    if (returnFocus) trigger.focus();
+  }
+
+  function open(preferLast) {
+    document.querySelectorAll(".enhanced-select.is-open").forEach((other) => {
+      if (other !== wrapper) closeEnhancedSelect(other);
+    });
+    menu.classList.remove("hidden");
+    if (menu.parentElement !== document.body) document.body.appendChild(menu);
+    menu.classList.add("is-portaled");
+    wrapper.classList.add("is-open");
+    trigger.setAttribute("aria-expanded", "true");
+    const rect = trigger.getBoundingClientRect();
+    const width = Math.min(Math.max(rect.width, 112), window.innerWidth - 16);
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    menu.style.width = width + "px";
+    menu.style.left = left + "px";
+    menu.style.top = rect.bottom + 6 + "px";
+    const menuHeight = menu.offsetHeight;
+    if (rect.bottom + 6 + menuHeight > window.innerHeight - 8) {
+      menu.style.top = Math.max(8, rect.top - menuHeight - 6) + "px";
+    }
+    const selected = options.find((option) => option.dataset.value === select.value);
+    const focusTarget = preferLast
+      ? options[options.length - 1]
+      : (selected || options[0]);
+    if (focusTarget) focusTarget.focus();
+  }
+
+  function choose(value) {
+    select.value = value;
+    sync();
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    close(true);
+  }
+
+  trigger.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (wrapper.classList.contains("is-open")) close(true);
+    else open(false);
+  });
+  trigger.addEventListener("keydown", (event) => {
+    if (["Enter", " ", "ArrowDown", "ArrowUp"].indexOf(event.key) >= 0) {
+      event.preventDefault();
+      open(event.key === "ArrowUp");
+    } else if (event.key === "Escape") {
+      close(true);
+    }
+  });
+  options.forEach((option, index) => {
+    option.addEventListener("click", (event) => {
+      event.stopPropagation();
+      choose(option.dataset.value);
+    });
+    option.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        close(true);
+      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        const delta = event.key === "ArrowDown" ? 1 : -1;
+        options[(index + delta + options.length) % options.length].focus();
+      } else if (event.key === "Home" || event.key === "End") {
+        event.preventDefault();
+        options[event.key === "Home" ? 0 : options.length - 1].focus();
+      } else if (event.key === "Tab") {
+        close(false);
+      }
+    });
+  });
+  if (!enhancedSelectDocumentBound) {
+    enhancedSelectDocumentBound = true;
+    document.addEventListener("click", (event) => {
+      if (event.target.closest(".enhanced-select") ||
+          event.target.closest(".enhanced-select-menu")) return;
+      document.querySelectorAll(".enhanced-select.is-open")
+        .forEach((other) => closeEnhancedSelect(other));
+    });
+    document.addEventListener("scroll", () => {
+      document.querySelectorAll(".enhanced-select.is-open")
+        .forEach((other) => closeEnhancedSelect(other));
+    }, true);
+    window.addEventListener("resize", () => {
+      document.querySelectorAll(".enhanced-select.is-open")
+        .forEach((other) => closeEnhancedSelect(other));
+    });
+  }
+  select.addEventListener("change", sync);
+  sync();
+}
+
+function closeEnhancedSelect(wrapper) {
+  const menu = wrapper._enhancedMenu;
+  const trigger = wrapper._enhancedTrigger;
+  wrapper.classList.remove("is-open");
+  if (trigger) trigger.setAttribute("aria-expanded", "false");
+  if (!menu) return;
+  menu.classList.add("hidden");
+  menu.classList.remove("is-portaled");
+  menu.style.removeProperty("top");
+  menu.style.removeProperty("left");
+  menu.style.removeProperty("width");
+  if (menu.parentElement !== wrapper) wrapper.appendChild(menu);
+}
+
+async function initAi() {
+  if (!$("#aiRunBtn")) return;
+  $("#aiRunBtn").addEventListener("click", runAiAnalysis);
+  $("#aiToggleBtn").addEventListener("click", toggleAiOutput);
+  $("#aiStyle").addEventListener("change", () => {
+    if (!$("#aiOutput").textContent.trim()) return;
+    $("#aiOutput").classList.add("hidden");
+    $("#aiResultToolbar").classList.add("hidden");
+    $("#aiToggleBtn").classList.add("hidden");
+    $("#aiCopyBtn").classList.add("hidden");
+    $("#aiStatus").textContent = "解读风格已切换，请重新点击“分析当前结果”。";
+  });
+  $("#aiCopyBtn").addEventListener("click", () => {
+    const text = $("#aiOutput").textContent || "";
+    if (!text) return;
+    navigator.clipboard.writeText(text).then(() => {
+      $("#aiStatus").textContent = "分析已复制到剪贴板。";
+    }).catch(() => {
+      $("#aiStatus").textContent = "复制失败，请手动选择文本。";
+    });
+  });
+  refreshAiSourceOptions();
+  try {
+    const info = await jsonGet("api/ai/status");
+    const pill = $("#aiConfigStatus");
+    if (info.configured) {
+      pill.textContent = "已配置 · " + info.model;
+      pill.className = "pill pill-ok";
+      $("#aiStatus").textContent = "选择分析对象后，可让 AI 解读当前结果。";
+    } else {
+      pill.textContent = "未配置";
+      pill.className = "pill pill-err";
+      $("#aiStatus").textContent =
+        "后端未设置 VIBRO_AI_API_KEY，接口已保留但暂时不能调用。";
+    }
+  } catch (e) {
+    $("#aiConfigStatus").textContent = "状态读取失败";
+    $("#aiConfigStatus").className = "pill pill-err";
+    $("#aiStatus").textContent = e.message;
+  }
+}
+
+function setAiOutputCollapsed(collapsed) {
+  const output = $("#aiOutput");
+  const toggle = $("#aiToggleBtn");
+  output.classList.toggle("hidden", collapsed);
+  toggle.textContent = collapsed ? "展开分析" : "收起分析";
+  toggle.setAttribute("aria-expanded", String(!collapsed));
+}
+
+function toggleAiOutput() {
+  if (!$("#aiOutput").textContent.trim()) return;
+  const isVisible = !$("#aiOutput").classList.contains("hidden");
+  setAiOutputCollapsed(isVisible);
+}
+
+function markAiResult(kind) {
+  state.aiUpdated[kind] = Date.now();
+  if (!$("#aiSource")) return;
+  refreshAiSourceOptions();
+  $("#aiOutput").classList.add("hidden");
+  $("#aiResultToolbar").classList.add("hidden");
+  $("#aiToggleBtn").classList.add("hidden");
+  $("#aiCopyBtn").classList.add("hidden");
+  $("#aiStatus").textContent = "检测到新的结果，可以进行 AI 解读。";
+}
+
+function refreshAiSourceOptions() {
+  const ready = {
+    algorithm: !!state.lastResult,
+    psd: !!state.lastPsd,
+    batch: !!state.batchPayload,
+  };
+  ["algorithm", "psd", "batch"].forEach((kind) => {
+    const opt = $("#aiSource").querySelector('option[value="' + kind + '"]');
+    if (opt) opt.disabled = !ready[kind];
+  });
+  const names = { algorithm: "算法结果", psd: "PSD 结果", batch: "批量结果" };
+  const available = Object.keys(ready).filter((kind) => ready[kind]);
+  const latest = available.sort(
+    (a, b) => state.aiUpdated[b] - state.aiUpdated[a]
+  )[0];
+  const auto = $("#aiSource").querySelector('option[value="auto"]');
+  auto.textContent = latest
+    ? "自动（最近：" + names[latest] + "）"
+    : "自动（暂无结果）";
+  const selected = $("#aiSource").value;
+  if (selected !== "auto" && !ready[selected]) $("#aiSource").value = "auto";
+}
+
+function sampleArray(values, maxPoints) {
+  const arr = values || [];
+  const limit = maxPoints || 140;
+  if (arr.length <= limit) return arr;
+  const out = [];
+  const step = (arr.length - 1) / (limit - 1);
+  for (let i = 0; i < limit; i++) {
+    out.push(arr[Math.round(i * step)]);
+  }
+  return out;
+}
+
+function sampleSeriesXY(xValues, yValues, maxPoints) {
+  const x = xValues || [];
+  const y = yValues || [];
+  const n = Math.min(x.length, y.length);
+  const limit = maxPoints || 280;
+  if (n <= limit) {
+    return { x: x.slice(0, n), y: y.slice(0, n), points: n };
+  }
+  const bucketCount = Math.max(2, Math.floor((limit - 4) / 2));
+  const picked = new Set([0, n - 1]);
+  let globalMax = null;
+  let globalMin = null;
+  for (let i = 0; i < n; i++) {
+    if (globalMax === null || y[i] > y[globalMax]) globalMax = i;
+    if (globalMin === null || y[i] < y[globalMin]) globalMin = i;
+  }
+  picked.add(globalMax);
+  picked.add(globalMin);
+  for (let b = 0; b < bucketCount; b++) {
+    const lo = Math.floor(b * n / bucketCount);
+    const hi = Math.max(lo + 1, Math.floor((b + 1) * n / bucketCount));
+    let maxI = lo;
+    let minI = lo;
+    for (let i = lo + 1; i < hi; i++) {
+      if (y[i] > y[maxI]) maxI = i;
+      if (y[i] < y[minI]) minI = i;
+    }
+    picked.add(maxI);
+    picked.add(minI);
+  }
+  const idx = Array.from(picked).sort((a, b) => a - b);
+  return {
+    x: idx.map((i) => x[i]),
+    y: idx.map((i) => y[i]),
+    points: idx.length,
+  };
+}
+
+function compactSeries(series) {
+  return (series || []).map((item) => {
+    const sampled = sampleSeriesXY(item.x, item.y, 280);
+    const xs = item.x || [];
+    const ys = item.y || [];
+    let maxI = 0;
+    for (let i = 1; i < ys.length; i++) {
+      if (ys[i] > ys[maxI]) maxI = i;
+    }
+    return {
+      name: item.name,
+      xlabel: item.xlabel,
+      ylabel: item.ylabel,
+      points: xs.length,
+      sampled_points: sampled.points,
+      sample_note: "按区间最大值/最小值保留峰谷，x/y 顺序对应",
+      peak: ys.length ? { x: xs[maxI], y: ys[maxI] } : null,
+      x: sampled.x,
+      y: sampled.y,
+    };
+  });
+}
+
+function compactPlot(plot) {
+  if (!plot) return null;
+  const out = {
+    kind: plot.kind,
+    summary: plot.summary || [],
+    text: plot.text || "",
+    columns: plot.columns || [],
+    rows: (plot.rows || []).slice(0, 80),
+    series: compactSeries(plot.series),
+    xlabel: plot.xlabel,
+    ylabel: plot.ylabel,
+  };
+  if (plot.extent) out.extent = plot.extent;
+  return out;
+}
+
+function resolveAiSource() {
+  const selected = $("#aiSource").value;
+  if (selected !== "auto") return selected;
+  const candidates = ["algorithm", "psd", "batch"].filter(
+    (kind) => state.aiUpdated[kind] > 0
+  );
+  if (!candidates.length) throw new Error("还没有可分析的结果，请先运行算法、PSD 或批量对比。");
+  candidates.sort((a, b) => state.aiUpdated[b] - state.aiUpdated[a]);
+  return candidates[0];
+}
+
+function buildAiContext(source) {
+  const base = {
+    source: source,
+    generated_at: new Date().toISOString(),
+    signal: currentSignalConfig(),
+  };
+  if (source === "algorithm") {
+    if (!state.lastResult) throw new Error("没有当前算法结果。");
+    return {
+      ...base,
+      type: "algorithm_result",
+      function: state.lastResult.function,
+      algorithm: state.lastResult.title,
+      label: state.lastResult.label,
+      fs_hz: state.lastResult.fs,
+      points: state.lastResult.n,
+      elapsed_ms: state.lastResult.elapsed_ms,
+      parameters: collectParams(),
+      result: compactPlot(state.lastResult.plot),
+    };
+  }
+  if (source === "psd") {
+    if (!state.lastPsd) throw new Error("没有 PSD 分析结果。");
+    return {
+      ...base,
+      type: "psd_result",
+      request: state.lastPsdRequest,
+      channel: state.lastPsd.channel,
+      segment_s: state.lastPsd.segment_s,
+      aggregate: state.lastPsd.aggregate,
+      burst_mode: state.lastPsd.burst_mode,
+      segments_total: state.lastPsd.n_segments,
+      segments_used: state.lastPsd.n_used,
+      summary: state.lastPsd.summary || [],
+      series: compactSeries(state.lastPsd.series),
+    };
+  }
+  if (source === "batch") {
+    const data = state.batchPayload;
+    if (!data) throw new Error("没有批量对比结果。");
+    return {
+      ...base,
+      type: "batch_comparison",
+      channel: data.channel,
+      segment_s: data.segment_s,
+      aggregate: data.aggregate_label,
+      psd_method: data.psd_method_label,
+      snr_method: data.snr_method,
+      burst_strategy: data.burst_strategy,
+      burst_top_k: data.burst_top_k,
+      burst_threshold: data.burst_threshold,
+      labels: data.labels,
+      summary: data.summary,
+      file_metrics: data.rows,
+      classifier: data.classifier,
+      rms_series: (data.plots.rms_series || []).map((item) => {
+        const sampled = sampleSeriesXY(item.t, item.rms, 120);
+        return {
+          path: item.path,
+          label: item.label,
+          t: sampled.x,
+          rms: sampled.y,
+          sampled_points: sampled.points,
+          sample_note: "按区间最大值/最小值保留峰谷，t/rms 顺序对应",
+          burst_segments: item.n_burst,
+        };
+      }),
+      plots: {
+        psd: compactPlot(data.plots.psd_compare),
+        burst_psd: compactPlot(data.plots.burst_compare),
+        envelope: compactPlot(data.plots.envelope_compare),
+      },
+    };
+  }
+  throw new Error("未知分析对象。");
+}
+
+async function runAiAnalysis() {
+  const btn = $("#aiRunBtn");
+  let source;
+  let context;
+  try {
+    source = resolveAiSource();
+    context = buildAiContext(source);
+  } catch (e) {
+    $("#aiStatus").textContent = e.message;
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = "分析中…";
+  $("#aiStatus").textContent = "正在把当前结果摘要发送给后端配置的 AI…";
+  $("#aiOutput").classList.add("hidden");
+  $("#aiResultToolbar").classList.add("hidden");
+  $("#aiToggleBtn").classList.add("hidden");
+  $("#aiCopyBtn").classList.add("hidden");
+  try {
+    const data = await jsonPost("api/ai/analyze", {
+      context: context,
+      question: $("#aiQuestion").value,
+      style: $("#aiStyle").value,
+    });
+    if (!data.ok) throw new Error(data.error || "AI 分析失败");
+    $("#aiOutput").textContent = data.text;
+    setAiOutputCollapsed(false);
+    $("#aiResultToolbar").classList.remove("hidden");
+    $("#aiToggleBtn").classList.remove("hidden");
+    $("#aiCopyBtn").classList.remove("hidden");
+    const styleName = $("#aiStyle").selectedOptions[0].textContent;
+    $("#aiStatus").textContent = "分析完成 · " + styleName +
+      " · " + (data.model || "");
+  } catch (e) {
+    $("#aiStatus").textContent = "AI 分析失败：" + e.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "分析当前结果";
+  }
+}
+
+async function runPsd() {
+  const signal = currentSignalConfig();
+  if (!signal || (signal.type !== "csv" && signal.type !== "upload")) {
+    $("#psdStatus").textContent = "请先在左侧选择本地数据或上传文件。";
+    return;
+  }
+  const methods = [$("#psdMethod").value];
+  const m2 = $("#psdMethod2").value;
+  if (m2 && methods.indexOf(m2) < 0) methods.push(m2);
+  const params = {
+    channel: $("#psdChannel").value,
+    segment_s: parseFloat($("#psdSegment").value),
+    methods: methods,
+    aggregate: $("#psdAggregate").value,
+    nperseg: parseInt($("#psdNperseg").value, 10),
+    window: $("#psdWindow").value,
+    burg_order: parseInt($("#psdBurgOrder").value, 10),
+    burst_mode: $("#psdBurst").checked,
+    burst_threshold: $("#psdBurstThreshold").value === ""
+      ? null : parseFloat($("#psdBurstThreshold").value),
+  };
+  const btn = $("#psdRunBtn");
+  btn.disabled = true;
+  btn.textContent = "计算中…";
+  $("#psdStatus").textContent = "按整文件分段计算，可能需要几秒到几十秒…";
+  $("#psdSummary").textContent = "";
+  $("#psdChartWrap").innerHTML = "";
+  try {
+    const data = await jsonPost("api/psd", { signal: signal, params: params });
+    if (!data.ok) throw new Error(data.error || "未知错误");
+    state.lastPsd = data;
+    state.lastPsdRequest = { signal: signal, params: params };
+    markAiResult("psd");
+    renderPsd(data);
+    $("#psdStatus").textContent = "完成：" + data.n_segments + " 段，使用 " + data.n_used + " 段";
+  } catch (e) {
+    $("#psdStatus").textContent = "PSD 计算失败：" + e.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "运行 PSD";
+  }
+}
+
+function renderPsd(data) {
+  $("#psdSummary").innerHTML = (data.summary || []).join("<br>");
+  const wrap = $("#psdChartWrap");
+  wrap.innerHTML = "";
+  const canvas = document.createElement("canvas");
+  wrap.appendChild(canvas);
+  drawLine(canvas, data.series || [], null, 360, true, true, true);
+  const toolbar = document.createElement("div");
+  toolbar.className = "plot-toolbar";
+  const hint = document.createElement("span");
+  hint.className = "plot-hint";
+  hint.textContent = "滚轮缩放横轴 · Shift+滚轮缩放纵轴 · 拖动平移 · 双击复位";
+  const reset = document.createElement("button");
+  reset.type = "button";
+  reset.className = "mini-btn";
+  reset.textContent = "复位";
+  reset.addEventListener("click", () => {
+    const chart = canvas._chart;
+    if (!chart) return;
+    chart.view = { min: chart.dataMin, max: chart.dataMax };
+    chart.yView = null;
+    chart.hover = null;
+    renderLineChart(canvas);
+  });
+  const exp = document.createElement("button");
+  exp.type = "button";
+  exp.className = "mini-btn";
+  exp.textContent = "导出 PNG";
+  exp.addEventListener("click", () => downloadDataUrl(canvas.toDataURL("image/png"), "psd_compare.png"));
+  toolbar.appendChild(hint);
+  toolbar.appendChild(reset);
+  toolbar.appendChild(exp);
+  wrap.appendChild(toolbar);
+}
+
+function renderBatchFiles() {
+  const box = $("#batchFiles");
+  box.innerHTML = "";
+  for (const item of state.batchItems) {
+    const row = document.createElement("div");
+    row.className = "batch-file";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = item.checked;
+    cb.addEventListener("change", () => {
+      item.checked = cb.checked;
+      row.classList.toggle("is-picked", cb.checked);
+      updateBatchFileSummary();
+    });
+    row.classList.toggle("is-picked", item.checked);
+    const name = document.createElement("span");
+    name.className = "bf-name";
+    name.textContent = item.name || item.path;
+    name.title = item.path;
+    const sel = document.createElement("select");
+    sel.className = "bf-label-select";
+    for (const lab of BATCH_LABELS) {
+      const opt = document.createElement("option");
+      opt.value = lab;
+      opt.textContent = lab;
+      if (lab === item.label) opt.selected = true;
+      sel.appendChild(opt);
+    }
+    if (BATCH_LABELS.indexOf(item.label) < 0) {
+      const opt = document.createElement("option");
+      opt.value = item.label;
+      opt.textContent = item.label;
+      opt.selected = true;
+      sel.appendChild(opt);
+    }
+    sel.addEventListener("change", () => { item.label = sel.value; });
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "mini-btn bf-remove";
+    rm.textContent = "×";
+    rm.title = "移除";
+    rm.addEventListener("click", () => {
+      state.batchItems = state.batchItems.filter((x) => x !== item);
+      renderBatchFiles();
+      renderBatchDatasets($("#batchSearch").value);
+      updateBatchFileSummary();
+    });
+    row.addEventListener("click", (event) => {
+      if (event.target.closest("input, select, button")) return;
+      cb.checked = !cb.checked;
+      item.checked = cb.checked;
+      row.classList.toggle("is-picked", cb.checked);
+      updateBatchFileSummary();
+    });
+    row.appendChild(cb);
+    row.appendChild(name);
+    row.appendChild(sel);
+    row.appendChild(rm);
+    box.appendChild(row);
+    enhanceNativeSelect(sel, { compact: true, label: "文件标签" });
+  }
+  updateBatchFileSummary();
+}
+
+function updateBatchFileSummary() {
+  const total = state.batchItems.length;
+  const checked = state.batchItems.filter((item) => item.checked).length;
+  const target = $("#batchFileSummary");
+  if (!target) return;
+  target.innerHTML = "对比列表：<strong>" + total + "</strong> 个文件 · 已勾选参与分析：<strong>" +
+    checked + "</strong> 个";
+}
+
+function inferBatchLabel(path) {
+  if (path.indexOf("安静") >= 0) return "底噪";
+  if (path.indexOf("敲击") >= 0) return "敲击";
+  if (path.indexOf("底噪") >= 0) return "底噪";
+  if (path.indexOf("漏") >= 0 || path.indexOf("放") >= 0) return "泄漏";
+  if (path.indexOf("稳压") >= 0) return "正常";
+  return "未标注";
+}
+
+function renderBatchDatasets(filter) {
+  const box = $("#batchDataset");
+  box.innerHTML = "";
+  const kw = (filter || "").toLowerCase();
+  const used = new Set(state.batchItems.map((x) => x.path));
+  const list = state.batchDatasets.filter(
+    (d) => !used.has(d.path) && (!kw || d.path.toLowerCase().includes(kw))
+  );
+  state.batchVisiblePaths = list.map((d) => d.path);
+  for (const d of list) {
+    const row = document.createElement("div");
+    row.className = "batch-picker-row";
+    row.dataset.path = d.path;
+    row.classList.toggle("is-picked", state.batchPicked.has(d.path));
+    row.title = d.path;
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = state.batchPicked.has(d.path);
+    cb.addEventListener("change", () => {
+      if (cb.checked) state.batchPicked.add(d.path);
+      else state.batchPicked.delete(d.path);
+      row.classList.toggle("is-picked", cb.checked);
+      updateBatchPickerSelection();
+    });
+    row.addEventListener("click", (event) => {
+      if (event.target === cb) return;
+      cb.checked = !cb.checked;
+      cb.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const name = document.createElement("span");
+    name.className = "batch-picker-name";
+    name.textContent = d.path;
+    const size = document.createElement("span");
+    size.className = "batch-picker-size";
+    size.textContent = formatBytes(d.size);
+    row.appendChild(cb);
+    row.appendChild(name);
+    row.appendChild(size);
+    box.appendChild(row);
+  }
+  if (!list.length) {
+    const empty = document.createElement("div");
+    empty.className = "batch-picker-empty";
+    empty.textContent = "没有可添加的文件";
+    box.appendChild(empty);
+  }
+  updateBatchPickerSelection();
+}
+
+function formatBytes(bytes) {
+  const value = Number(bytes);
+  if (!isFinite(value) || value <= 0) return "";
+  if (value >= 1024 * 1024 * 1024) return (value / (1024 * 1024 * 1024)).toFixed(1) + " GB";
+  if (value >= 1024 * 1024) return (value / (1024 * 1024)).toFixed(1) + " MB";
+  if (value >= 1024) return (value / 1024).toFixed(1) + " KB";
+  return value + " B";
+}
+
+function updateBatchPickerSelection() {
+  const count = state.batchPicked.size;
+  $("#batchDatasetCount").textContent = count
+    ? "已勾选 " + count + " 个文件"
+    : "尚未勾选文件";
+  $("#batchAddBtn").disabled = count === 0;
+  $("#batchAddBtn").textContent = count
+    ? "添加选中文件（" + count + "）"
+    : "添加选中文件";
+}
+
+function selectAllVisibleBatchFiles() {
+  for (const path of state.batchVisiblePaths) state.batchPicked.add(path);
+  renderBatchDatasets($("#batchSearch").value);
+}
+
+function clearBatchSelection() {
+  state.batchPicked.clear();
+  renderBatchDatasets($("#batchSearch").value);
+}
+
+function addBatchFiles() {
+  document.querySelectorAll("#batchDataset input:checked").forEach((cb) => {
+    const row = cb.closest(".batch-picker-row");
+    if (row && row.dataset.path) state.batchPicked.add(row.dataset.path);
+  });
+  const selected = Array.from(state.batchPicked);
+  if (!selected.length) {
+    $("#batchStatus").textContent = "请先勾选至少一个文件。";
+    return;
+  }
+  const existing = new Set(state.batchItems.map((item) => item.path));
+  const toAdd = selected.filter((path) => !existing.has(path));
+  const labelChoice = $("#batchAddLabel").value;
+  for (const path of toAdd) {
+    state.batchItems.push({
+      path: path,
+      name: path,
+      label: labelChoice === "auto" ? inferBatchLabel(path) : labelChoice,
+      checked: true,
+    });
+  }
+  state.batchPicked.clear();
+  renderBatchFiles();
+  renderBatchDatasets($("#batchSearch").value);
+  $("#batchStatus").textContent = "本次添加 " + toAdd.length + " 个文件，当前列表共 " +
+    state.batchItems.length + " 个文件。";
+}
+
+async function runBatch() {
+  const items = state.batchItems
+    .filter((x) => x.checked)
+    .map((x) => ({ path: x.path, label: x.label }));
+  if (!items.length) {
+    $("#batchStatus").textContent = "请至少勾选一个文件。";
+    return;
+  }
+  const btn = $("#batchRunBtn");
+  btn.disabled = true;
+  btn.textContent = "分析中…";
+  $("#batchStatus").textContent = "正在分析 " + items.length + " 个文件…";
+  startBatchTimer(items.length);
+  try {
+    const params = {};
+    const mr = $("#batchMaxRows").value;
+    const df = $("#batchDecimateFs").value;
+    if (mr !== "") params.max_rows = parseInt(mr, 10);
+    if (df !== "") params.decimate_fs = parseFloat(df);
+    params.psd_method = $("#batchPsdMethod").value;
+    params.window = $("#batchPsdWindow").value;
+    params.nperseg = parseInt($("#batchPsdNperseg").value, 10);
+    params.burg_order = parseInt($("#batchPsdBurgOrder").value, 10);
+    params.channel = "AIN1";
+    params.segment_s = parseFloat($("#batchPsdSegment").value);
+    params.aggregate = $("#batchPsdAggregate").value;
+    params.burst_strategy = $("#batchBurstStrategy").value;
+    params.burst_top_k = parseInt($("#batchBurstTopK").value, 10);
+    const burstThreshold = $("#batchBurstThreshold").value;
+    params.burst_threshold = burstThreshold === "" ? null : parseFloat(burstThreshold);
+    const data = await jsonPost("api/batch", { files: items, params });
+    if (!data.ok) throw new Error(data.error || "未知错误");
+    state.batchPayload = data;
+    markAiResult("batch");
+    renderBatch(data);
+    $("#batchStatus").textContent = "完成：" + data.rows.length + " 个文件 · " +
+      data.channel + " · " + fmtNum(data.segment_s) + " s/段 · " +
+      data.aggregate_label + batchBurstSuffix(data);
+    stopBatchTimer("success", data.rows.length + " 个文件");
+    $("#batchExportBtn").classList.remove("hidden");
+  } catch (e) {
+    stopBatchTimer("error", "分析未完成");
+    $("#batchStatus").textContent = "批量分析失败：" + e.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "运行批量对比";
+  }
+}
+
+function formatBatchRuntime(ms) {
+  const tenths = Math.max(0, Math.floor(ms / 100));
+  const minutes = Math.floor(tenths / 600);
+  const seconds = Math.floor((tenths % 600) / 10);
+  return String(minutes).padStart(2, "0") + ":" +
+    String(seconds).padStart(2, "0") + "." + (tenths % 10);
+}
+
+function paintBatchTimer(stateName, meta) {
+  const box = $("#batchRuntime");
+  const value = $("#batchRuntimeValue");
+  const metaNode = $("#batchRuntimeMeta");
+  if (box) box.dataset.state = stateName;
+  if (value) value.textContent = formatBatchRuntime(
+    batchTimer.startedAt ? Date.now() - batchTimer.startedAt : 0
+  );
+  if (metaNode) metaNode.textContent = meta;
+}
+
+function startBatchTimer(fileCount) {
+  if (batchTimer.handle) window.clearInterval(batchTimer.handle);
+  batchTimer.startedAt = Date.now();
+  paintBatchTimer("running", "正在分析 " + fileCount + " 个文件");
+  batchTimer.handle = window.setInterval(() => {
+    paintBatchTimer("running", "正在分析 " + fileCount + " 个文件");
+  }, 100);
+}
+
+function stopBatchTimer(resultState, meta) {
+  if (batchTimer.handle) window.clearInterval(batchTimer.handle);
+  batchTimer.handle = null;
+  paintBatchTimer(resultState, "用时 " + formatBatchRuntime(
+    Date.now() - batchTimer.startedAt
+  ) + " · " + meta);
+}
+
+function batchBurstSuffix(data) {
+  if (!data.burst_enabled) return "";
+  if (data.burst_strategy === "topk") {
+    return " · Top-" + data.burst_top_k + " 爆发段";
+  }
+  if (data.burst_threshold != null && data.burst_threshold !== "") {
+    return " · RMS ≥ " + fmtNum(data.burst_threshold) + " 爆发段";
+  }
+  return " · 自动阈值爆发段";
+}
+
+function batchLabelColor(label) {
+  return {
+    "正常": COLORS[0],
+    "底噪": COLORS[0],
+    "泄漏": COLORS[3],
+    "敲击": COLORS[3],
+    "未标注": COLORS[2],
+  }[label] || COLORS[1];
+}
+
+function makeBatchRmsPlot(data) {
+  const items = data.plots.rms_series || [];
+  const series = items.map((item) => ({
+    x: item.t,
+    y: item.rms,
+    name: item.path + " · " + item.label +
+      (data.burst_enabled ? "（爆发 " + item.n_burst + "/" + item.t.length + " 段）" : ""),
+    xlabel: "时间（s）",
+    ylabel: "分段 RMS（" + data.channel + "）",
+    color: batchLabelColor(item.label),
+    showPoints: true,
+  }));
+  return {
+    series: series,
+    note: "每个点代表一个分析段，横轴为段中心时间；颜色按标签区分，纵轴为对数。",
+    xLog: false,
+  };
+}
+
+function renderBatch(data) {
+  const keys = [
+    ["rms", "RMS"], ["snr_db", "SNR dB"], ["kurtosis", "峭度"],
+    ["env_peak_freq", "包络主峰 Hz"],
+    ["e_0_1k", "0–1k %"], ["e_1_10k", "1–10k %"],
+    ["e_10_100k", "10–100k %"], ["e_100_500k", "100–500k %"],
+  ];
+  const cols = ["标签", "文件数"].concat(keys.map((k) => k[1]));
+  const rows = (data.summary || []).map((item) =>
+    [item.label, item.files].concat(keys.map((k) => item[k[0]]))
+  );
+  const box = $("#batchSummary");
+  box.innerHTML = "";
+  renderTableInto("#batchSummary", cols, rows);
+
+  const note = document.createElement("div");
+  note.className = "algo-desc";
+  if (data.classifier) {
+    const c = data.classifier;
+    let text = "单阈值分类器（" + (c.negative || "负类") + " vs " +
+      (c.positive || "正类") + "）：LOO 准确率 " +
+      (c.accuracy * 100).toFixed(1) + "%";
+    if (c.rule) {
+      text += "；规则：" + c.rule.feature + " <= " + fmtNum(c.rule.threshold) +
+        " → " + c.rule.left + "，否则 → " + c.rule.right;
+    }
+    text += "（样本少，仅作流程演示）";
+    note.textContent = text;
+  }
+  box.appendChild(note);
+
+  const charts = $("#batchCharts");
+  charts.innerHTML = "";
+  const labels = data.labels || [];
+  const psdLabel = data.psd_method_label || "Welch";
+  $("#batchCompareNote").textContent = labels.length > 1
+    ? "同图对比：" + labels.join(" vs ") + " · " + data.channel +
+      " · " + fmtNum(data.segment_s) + " s/段 · " +
+      data.aggregate_label + "聚合 · " + psdLabel +
+      batchBurstSuffix(data)
+    : "当前只有一个标签；至少设置两种标签后，两条曲线才会出现在同一坐标系中。";
+  const segmentCounts = (data.plots.rms_series || []).map(
+    (item) => (item.t || []).length
+  );
+  if (segmentCounts.length && Math.max.apply(null, segmentCounts) <= 1) {
+    $("#batchCompareNote").textContent +=
+      "；当前每文件只读出 1 个分段，若要观察 RMS 随时间变化，请增大“每文件最大行数”，或留空读取全部数据。";
+  }
+  const chartCards = [
+    {
+      title: "① 分段 RMS 对比",
+      plot: makeBatchRmsPlot(data),
+    },
+    {
+      title: "② " + psdLabel + " PSD · " + data.aggregate_label,
+      plot: data.plots.psd_compare,
+    },
+  ];
+  if (data.burst_enabled && data.plots.burst_compare &&
+      data.plots.burst_compare.series && data.plots.burst_compare.series.length) {
+    const burstTitle = data.burst_strategy === "topk"
+      ? "Top-" + data.burst_top_k + " RMS 爆发段 PSD"
+      : (data.burst_threshold != null && data.burst_threshold !== ""
+        ? "RMS ≥ " + fmtNum(data.burst_threshold) + " 爆发段 PSD"
+        : "自动阈值爆发段 PSD");
+    chartCards.push({
+      title: "③ " + burstTitle,
+      plot: data.plots.burst_compare,
+    });
+  }
+  const circled = ["①", "②", "③", "④", "⑤"];
+  chartCards.push({
+    title: circled[chartCards.length] + " 包络谱对比",
+    plot: data.plots.envelope_compare,
+  });
+  for (const item of chartCards) {
+    appendBatchSpectrumChart(charts, item.title, item.plot);
+  }
+
+  $("#batchTable").innerHTML = "";
+  const columns = data.columns.map((c) => c.label);
+  const tableRows = data.rows.map((r) => data.columns.map((c) => r[c.key]));
+  renderTableInto("#batchTable", columns, tableRows);
+}
+
+function appendBatchSpectrumChart(container, title, plot) {
+  const card = document.createElement("div");
+  card.className = "batch-chart-card";
+  const head = document.createElement("h3");
+  head.textContent = title;
+  card.appendChild(head);
+  if (!plot || !plot.series || !plot.series.length) {
+    const empty = document.createElement("p");
+    empty.className = "hint";
+    empty.textContent = (plot && plot.note) || "没有可用于对比的数据。";
+    card.appendChild(empty);
+    container.appendChild(card);
+    return;
+  }
+  const note = document.createElement("p");
+  note.className = "hint";
+  note.textContent = plot.note || "";
+  card.appendChild(note);
+  const canvas = document.createElement("canvas");
+  card.appendChild(canvas);
+  const series = plot.series.map((item) => ({
+    ...item,
+    color: item.color || batchLabelColor(item.name),
+  }));
+  const xLog = plot.xLog === undefined ? true : !!plot.xLog;
+  drawLine(canvas, series, null, 360, true, true, xLog);
+  const toolbar = document.createElement("div");
+  toolbar.className = "plot-toolbar";
+  const hint = document.createElement("span");
+  hint.className = "plot-hint";
+  hint.textContent = "滚轮缩放横轴 · Shift+滚轮缩放纵轴 · 拖动平移 · 双击复位";
+  const reset = document.createElement("button");
+  reset.type = "button";
+  reset.className = "mini-btn";
+  reset.textContent = "复位";
+  reset.addEventListener("click", () => {
+    const chart = canvas._chart;
+    if (!chart) return;
+    chart.view = { min: chart.dataMin, max: chart.dataMax };
+    chart.yView = null;
+    chart.hover = null;
+    renderLineChart(canvas);
+  });
+  toolbar.appendChild(hint);
+  toolbar.appendChild(reset);
+  card.appendChild(toolbar);
+  container.appendChild(card);
+}
+
+function drawGroupedBars(canvas, groups, series, title) {
+  const { ctx, w, h } = fitCanvas(canvas, 260);
+  const padL = 44, padR = 10, padT = 26, padB = 40;
+  const pw = w - padL - padR, ph = h - padT - padB;
+  ctx.fillStyle = PLOT_BG;
+  ctx.fillRect(0, 0, w, h);
+  let maxV = 1;
+  for (const s of series) for (const v of s.values) maxV = Math.max(maxV, v);
+  maxV *= 1.15;
+  const ticks = niceTicks(0, maxV, 4);
+  const ymax = Math.max(maxV, ticks[ticks.length - 1] || maxV);
+  ctx.strokeStyle = GRID;
+  ctx.fillStyle = AXIS;
+  ctx.font = "11px 'Segoe UI', sans-serif";
+  for (const t of ticks) {
+    const Y = padT + (1 - t / ymax) * ph;
+    ctx.beginPath(); ctx.moveTo(padL, Y); ctx.lineTo(padL + pw, Y); ctx.stroke();
+    ctx.textAlign = "right";
+    ctx.fillText(fmtNum(t), padL - 6, Y + 4);
+  }
+  const gW = pw / Math.max(1, groups.length);
+  const bW = Math.max(4, gW * 0.72 / Math.max(1, series.length));
+  series.forEach((s, si) => {
+    ctx.fillStyle = COLORS[si % COLORS.length];
+    s.values.forEach((v, gi) => {
+      const x = padL + gi * gW + gW * 0.14 + si * bW;
+      const y = padT + (1 - v / ymax) * ph;
+      ctx.fillRect(x, y, Math.max(2, bW - 2), padT + ph - y);
+    });
+  });
+  ctx.fillStyle = AXIS;
+  ctx.textAlign = "center";
+  groups.forEach((g, gi) => ctx.fillText(g, padL + (gi + 0.5) * gW, h - padB + 16));
+  ctx.fillStyle = "#e7edf8";
+  ctx.textAlign = "left";
+  ctx.font = "12px 'Segoe UI', sans-serif";
+  ctx.fillText(title || "", padL, 16);
+  const legend = document.createElement("div");
+  legend.className = "legend";
+  series.forEach((s, i) => {
+    const chip = document.createElement("span");
+    chip.className = "chip";
+    chip.innerHTML = '<span class="swatch" style="background:' + COLORS[i % COLORS.length] + '"></span>' + s.name;
+    legend.appendChild(chip);
+  });
+  canvas.parentElement.appendChild(legend);
+}
+
+function drawCategoryBars(canvas, categories, values, labels, title) {
+  const { ctx, w, h } = fitCanvas(canvas, 260);
+  const padL = 44, padR = 10, padT = 26, padB = 64;
+  const pw = w - padL - padR, ph = h - padT - padB;
+  ctx.fillStyle = PLOT_BG;
+  ctx.fillRect(0, 0, w, h);
+  let maxV = 1;
+  for (const v of values) maxV = Math.max(maxV, v);
+  maxV *= 1.15;
+  const ticks = niceTicks(0, maxV, 4);
+  const ymax = Math.max(maxV, ticks[ticks.length - 1] || maxV);
+  ctx.strokeStyle = GRID;
+  ctx.fillStyle = AXIS;
+  ctx.font = "11px 'Segoe UI', sans-serif";
+  for (const t of ticks) {
+    const Y = padT + (1 - t / ymax) * ph;
+    ctx.beginPath(); ctx.moveTo(padL, Y); ctx.lineTo(padL + pw, Y); ctx.stroke();
+    ctx.textAlign = "right";
+    ctx.fillText(fmtNum(t), padL - 6, Y + 4);
+  }
+  const bw = pw / Math.max(1, categories.length);
+  const colorMap = { "正常": COLORS[0], "泄漏": COLORS[1] };
+  values.forEach((v, i) => {
+    const x = padL + i * bw + bw * 0.15;
+    const y = padT + (1 - v / ymax) * ph;
+    ctx.fillStyle = colorMap[labels[i]] || COLORS[2];
+    ctx.fillRect(x, y, bw * 0.7, padT + ph - y);
+    ctx.save();
+    ctx.translate(x + bw * 0.35, h - padB + 12);
+    ctx.rotate(-Math.PI / 5);
+    ctx.fillStyle = AXIS;
+    ctx.textAlign = "right";
+    ctx.font = "10px 'Segoe UI', sans-serif";
+    ctx.fillText(categories[i], 0, 0);
+    ctx.restore();
+  });
+  ctx.fillStyle = "#e7edf8";
+  ctx.textAlign = "left";
+  ctx.font = "12px 'Segoe UI', sans-serif";
+  ctx.fillText(title || "", padL, 16);
+  const legend = document.createElement("div");
+  legend.className = "legend";
+  ["正常", "泄漏"].forEach((lab, i) => {
+    const chip = document.createElement("span");
+    chip.className = "chip";
+    chip.innerHTML = '<span class="swatch" style="background:' + COLORS[i] + '"></span>' + lab;
+    legend.appendChild(chip);
+  });
+  canvas.parentElement.appendChild(legend);
+}
+
+function exportBatchCsv() {
+  const data = state.batchPayload;
+  if (!data) return;
+  const cols = data.columns;
+  const lines = [cols.map((c) => csvCell(c.label)).join(",")];
+  for (const r of data.rows) {
+    lines.push(cols.map((c) => csvCell(r[c.key])).join(","));
+  }
+  const blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "批量特征对比.csv";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(a.href);
+}
+
+function csvCell(v) {
+  const s = v == null ? "" : String(v);
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
+const HISTORY_KEY = "vibroacoustic.history";
+
+function pushHistory(data) {
+  if (!state.currentAlgo || !data || !data.plot) return;
+  const entry = {
+    time: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
+    algoId: state.currentAlgo.id,
+    title: state.currentAlgo.title,
+    signal: currentSignalConfig(),
+    signalLabel: data.label || "",
+    params: collectParams(),
+    elapsed: data.elapsed_ms,
+    n: data.n,
+    fs: data.fs,
+    kind: data.plot.kind,
+    summary: (data.plot.summary || []).slice(0, 2),
+  };
+  state.history.unshift(entry);
+  if (state.history.length > 30) state.history.length = 30;
+  saveHistory();
+  renderHistory();
+}
+
+function loadHistory() {
+  try {
+    const raw = localStorage.getItem(HISTORY_KEY);
+    state.history = raw ? JSON.parse(raw) : [];
+  } catch (e) {
+    state.history = [];
+  }
+}
+
+function saveHistory() {
+  try {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(state.history));
+  } catch (e) {
+    /* localStorage 不可用时忽略 */
+  }
+}
+
+function renderHistory() {
+  const box = $("#historyList");
+  if (!box) return;
+  if (!state.history.length) {
+    box.innerHTML = '<div class="history-empty">还没有运行记录。运行一次算法后会出现在这里，可一键回放。</div>';
+    return;
+  }
+  box.innerHTML = "";
+  state.history.forEach((h, i) => {
+    const item = document.createElement("div");
+    item.className = "history-item";
+    const main = document.createElement("div");
+    main.className = "hi-main";
+    const time = document.createElement("span");
+    time.className = "hi-time";
+    time.textContent = h.time;
+    const title = document.createElement("span");
+    title.className = "hi-title";
+    title.textContent = h.title;
+    const signal = document.createElement("span");
+    signal.className = "hi-signal";
+    signal.textContent = h.signalLabel || "";
+    main.appendChild(time);
+    main.appendChild(title);
+    main.appendChild(signal);
+    if (h.summary && h.summary[0]) {
+      const sum = document.createElement("span");
+      sum.className = "hi-summary";
+      sum.textContent = h.summary[0];
+      main.appendChild(sum);
+    }
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "mini-btn";
+    btn.textContent = "回放";
+    btn.addEventListener("click", () => replayHistory(i));
+    item.appendChild(main);
+    item.appendChild(btn);
+    box.appendChild(item);
+  });
+}
+
+async function replayHistory(i) {
+  const h = state.history[i];
+  if (!h) return;
+  const algo = state.algorithms.find((a) => a.id === h.algoId);
+  if (!algo) {
+    $("#historyList").innerHTML = '<div class="history-empty">该算法已不存在，无法回放。</div>';
+    return;
+  }
+  state.currentSignal = { ...h.signal };
+  if (state.currentSignal.type === "synthetic") {
+    selectPreset(state.currentSignal.preset, true);
+  } else {
+    if (state.currentSignal.type === "csv") {
+      const sel = $("#datasetSelect");
+      const opt = sel ? Array.from(sel.options).find((o) => o.value === state.currentSignal.path) : null;
+      if (opt) sel.value = state.currentSignal.path;
+      $("#maxRows").value = h.signal.max_rows != null ? h.signal.max_rows : "";
+      $("#decimateFs").value = h.signal.decimate_fs != null ? h.signal.decimate_fs : "";
+    } else if (state.currentSignal.type === "upload") {
+      $("#uploadMaxRows").value = h.signal.max_rows != null ? h.signal.max_rows : "";
+      $("#uploadDecimateFs").value = h.signal.decimate_fs != null ? h.signal.decimate_fs : "";
+    }
+    if (h.signal.preprocess) $("#preprocessMode").value = h.signal.preprocess;
+    updatePreprocessHint();
+    updateBrief();
+    refreshPreview();
+  }
+  selectAlgo(h.algoId);
+  applyParams(h.params || {});
+  await run(true);
+}
+
+function applyParams(values) {
+  if (!state.currentAlgo) return;
+  for (const p of state.currentAlgo.params || []) {
+    const el = $("#p_" + p.name);
+    if (!el) continue;
+    const v = values[p.name];
+    if (p.type === "bool") {
+      el.checked = !!v;
+    } else {
+      el.value = (v === null || v === undefined) ? "" : String(v);
+    }
+  }
+}
+
+const PARAM_PRESET_KEY = "vibroacoustic.paramPresets";
+
+function loadParamPresets() {
+  try {
+    const raw = localStorage.getItem(PARAM_PRESET_KEY);
+    state.paramPresets = raw ? JSON.parse(raw) : {};
+  } catch (e) {
+    state.paramPresets = {};
+  }
+}
+
+function saveParamPresets() {
+  try {
+    localStorage.setItem(PARAM_PRESET_KEY, JSON.stringify(state.paramPresets));
+  } catch (e) {
+    /* localStorage 不可用时忽略 */
+  }
+}
+
+function renderParamPresets() {
+  const sel = $("#presetSelectAlgo");
+  if (!sel) return;
+  sel.innerHTML = "";
+  if (!state.currentAlgo) return;
+  const presets = state.paramPresets[state.currentAlgo.id] || {};
+  const names = Object.keys(presets);
+  if (!names.length) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "（无已保存方案）";
+    opt.disabled = true;
+    sel.appendChild(opt);
+    return;
+  }
+  for (const name of names) {
+    const opt = document.createElement("option");
+    opt.value = name;
+    opt.textContent = name;
+    sel.appendChild(opt);
+  }
+}
+
+function saveParamPreset() {
+  if (!state.currentAlgo) return;
+  const name = $("#presetName").value.trim() || state.currentAlgo.title;
+  const bucket = state.paramPresets[state.currentAlgo.id] || {};
+  bucket[name] = collectParams();
+  state.paramPresets[state.currentAlgo.id] = bucket;
+  saveParamPresets();
+  renderParamPresets();
+  $("#presetSelectAlgo").value = name;
+}
+
+function loadParamPreset() {
+  if (!state.currentAlgo) return;
+  const name = $("#presetSelectAlgo").value;
+  const bucket = state.paramPresets[state.currentAlgo.id] || {};
+  if (!name || !bucket[name]) return;
+  applyParams(bucket[name]);
+}
+
+function exportPng() {
+  const data = state.lastResult;
+  if (data && data.plot && data.plot.kind === "pipeline" && data.plot.png) {
+    downloadDataUrl(data.plot.png, "pipeline.png");
+    return;
+  }
+  const canvas = $("#plotWrap canvas");
+  if (canvas) {
+    downloadDataUrl(canvas.toDataURL("image/png"), "result.png");
+    return;
+  }
+  const img = $("#plotWrap img.pipeline-img");
+  if (img && img.src) {
+    downloadDataUrl(img.src, "pipeline.png");
+    return;
+  }
+  $("#runStatus").textContent = "当前结果没有可导出的图片";
+}
+
+function exportData() {
+  const data = state.lastResult;
+  if (!data || !data.plot) return;
+  const plot = data.plot;
+  if (plot.kind === "table") {
+    const cols = plot.columns || [];
+    const lines = [cols.map(csvCell).join(",")];
+    for (const row of plot.rows || []) lines.push(row.map(csvCell).join(","));
+    downloadText("\ufeff" + lines.join("\r\n"), "result_table.csv", "text/csv;charset=utf-8");
+  } else if (plot.kind === "pipeline" && plot.text) {
+    downloadText(plot.text, "pipeline.txt", "text/plain;charset=utf-8");
+  } else {
+    downloadText(JSON.stringify(data, null, 2), "result.json", "application/json;charset=utf-8");
+  }
+}
+
+function downloadText(text, filename, mime) {
+  const blob = new Blob([text], { type: mime });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(a.href);
+}
+
+function downloadDataUrl(dataUrl, filename) {
+  const a = document.createElement("a");
+  a.href = dataUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
 }
 
 function fitCanvas(canvas, cssH) {
   const dpr = window.devicePixelRatio || 1;
-  const w = canvas.parentElement.clientWidth || 600;
+  const parent = canvas.parentElement;
+  const parentWidth = parent ? parent.getBoundingClientRect().width : 0;
+  const card = canvas.closest(".batch-chart-card");
+  const fallbackWidth = card ? Math.max(240, card.clientWidth - 22) : 600;
+  const w = Math.max(240, Math.floor(parentWidth || fallbackWidth));
   canvas.width = Math.round(w * dpr);
   canvas.height = Math.round(cssH * dpr);
-  canvas.style.width = w + "px";
+  canvas.style.width = "100%";
+  canvas.style.maxWidth = "100%";
   canvas.style.height = cssH + "px";
+  canvas._renderWidth = w;
   const ctx = canvas.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   return { ctx, w, h: cssH };
+}
+
+function redrawCanvasForCurrentSize(canvas) {
+  if (!canvas.isConnected) return false;
+  const parent = canvas.parentElement;
+  const width = Math.round(parent ? parent.getBoundingClientRect().width : 0);
+  if (width < 120 || Math.abs(width - (canvas._renderWidth || 0)) < 1) return false;
+  if (canvas._chart) {
+    renderLineChart(canvas);
+    return true;
+  }
+  if (typeof canvas._imageRedraw === "function") {
+    canvas._imageRedraw();
+    return true;
+  }
+  return false;
+}
+
+function scheduleCanvasReflow(canvas) {
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => redrawCanvasForCurrentSize(canvas));
+  });
+}
+
+function installCanvasAutoResize(canvas) {
+  if (!window.ResizeObserver || canvas._resizeObserver || !canvas.parentElement) return;
+  let pending = null;
+  const observer = new ResizeObserver(() => {
+    if (!canvas.isConnected) {
+      observer.disconnect();
+      return;
+    }
+    if (pending !== null) cancelAnimationFrame(pending);
+    pending = requestAnimationFrame(() => {
+      pending = null;
+      redrawCanvasForCurrentSize(canvas);
+    });
+  });
+  observer.observe(canvas.parentElement);
+  canvas._resizeObserver = observer;
 }
 
 function niceTicks(min, max, n) {
@@ -596,59 +2516,254 @@ function axisTicks(min, max, isFreq) {
   const lo = Math.floor(lo0 / step) * step;
   const hi = Math.ceil(hi0 / step) * step;
   if (isFreq) {
-    // 频率轴不为负，最小刻度从 0 开始
-    const loFreq = Math.max(0, lo);
+    // 频率轴不为负，且上界不超过数据最大频率（Nyquist）
+    const loFreq = (min <= step) ? 0 : lo;
+    const hiFreq = max;
     const ticksF = [];
-    for (let v = loFreq; v <= hi + step * 1e-6; v += step) ticksF.push(v);
-    return { lo: loFreq, hi, ticks: ticksF };
+    for (let v = loFreq; v <= hiFreq + step * 1e-6; v += step) ticksF.push(v);
+    return { lo: loFreq, hi: hiFreq, ticks: ticksF };
   }
   const ticks = [];
   for (let v = lo; v <= hi + step * 1e-6; v += step) ticks.push(v);
   return { lo, hi, ticks };
 }
 
-function drawLine(canvas, series, peaks, height) {
-  const { ctx, w, h } = fitCanvas(canvas, height || 320);
-  const padL = 56, padR = 14, padT = 14, padB = 36;
-  const pw = w - padL - padR, ph = h - padT - padB;
-  ctx.fillStyle = PLOT_BG;
-  ctx.fillRect(0, 0, w, h);
-  if (!series || !series.length) return;
-
-  let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity;
-  for (const s of series) {
-    if (!s.x || !s.x.length) continue;
-    xmin = Math.min(xmin, s.x[0], s.x[s.x.length - 1]);
-    xmax = Math.max(xmax, s.x[0], s.x[s.x.length - 1]);
-    for (const v of s.y) {
+// 根据数据决定纵轴：log=true 时返回对数刻度（ticks 为 10 的指数），否则线性刻度
+function yAxisFor(series, yLog) {
+  if (yLog) {
+    let logMin = Infinity, logMax = -Infinity;
+    for (const s of series || []) {
+      for (const v of s.y || []) {
+        if (isFinite(v) && v > 0) {
+          const l = Math.log10(v);
+          if (l < logMin) logMin = l;
+          if (l > logMax) logMax = l;
+        }
+      }
+    }
+    if (isFinite(logMin) && isFinite(logMax)) {
+      const lo = Math.floor(logMin - 0.25);
+      const hi = Math.ceil(logMax + 0.25);
+      const ticks = [];
+      for (let k = lo; k <= hi; k++) ticks.push(k);
+      return { log: true, lo, hi, ticks };
+    }
+  }
+  let ymin = Infinity, ymax = -Infinity;
+  for (const s of series || []) {
+    for (const v of s.y || []) {
       if (isFinite(v)) { ymin = Math.min(ymin, v); ymax = Math.max(ymax, v); }
     }
   }
-  if (!isFinite(xmin)) { xmin = 0; xmax = 1; }
   if (!isFinite(ymin)) { ymin = 0; ymax = 1; }
   if (ymin === ymax) { ymin -= 1; ymax += 1; }
-  const xl = (series[0] && series[0].xlabel) || "";
-  const yl = (series[0] && series[0].ylabel) || "";
-  const xa = axisTicks(xmin, xmax, isFreqLabel(xl));
-  const ya = axisTicks(ymin, ymax, false);
-  const px = (v) => padL + (v - xa.lo) / (xa.hi - xa.lo) * pw;
-  const py = (v) => padT + (1 - (v - ya.lo) / (ya.hi - ya.lo)) * ph;
+  const a = axisTicks(ymin, ymax, false);
+  return { log: false, lo: a.lo, hi: a.hi, ticks: a.ticks };
+}
+
+function drawLine(canvas, series, peaks, height, yLog, interactive, xLog) {
+  if (interactive !== false && !canvas._overlay) {
+    const parent = canvas.parentElement;
+    const wrap = document.createElement("div");
+    wrap.className = "chart-stack";
+    parent.replaceChild(wrap, canvas);
+    wrap.appendChild(canvas);
+    const overlay = document.createElement("canvas");
+    overlay.className = "chart-overlay";
+    wrap.appendChild(overlay);
+    canvas._overlay = overlay;
+  }
+  canvas._chart = {
+    series: series || [],
+    peaks: peaks || null,
+    height: height || 320,
+    yLog: !!yLog,
+    xLog: !!xLog,
+    interactive: interactive !== false,
+    view: null,
+    hover: null,
+    pointer: null,
+    drag: null,
+  };
+  renderLineChart(canvas);
+  if (canvas._chart.interactive) bindLineInteraction(canvas);
+  installCanvasAutoResize(canvas);
+  scheduleCanvasReflow(canvas);
+}
+
+function renderLineChart(canvas) {
+  const chart = canvas._chart;
+  if (!chart || !chart.series.length) return;
+  const { ctx, w, h } = fitCanvas(canvas, chart.height);
+  const padL = 56, padR = 38, padT = 14, padB = 36;
+  const pw = w - padL - padR, ph = h - padT - padB;
+  ctx.fillStyle = PLOT_BG;
+  ctx.fillRect(0, 0, w, h);
+
+  const txOf = (v) => chart.xLog ? (v > 0 ? Math.log10(v) : null) : v;
+  let dataMin = Infinity, dataMax = -Infinity;
+  for (const s of chart.series) {
+    for (const v of s.x || []) {
+      const t = txOf(v);
+      if (t == null) continue;
+      dataMin = Math.min(dataMin, t);
+      dataMax = Math.max(dataMax, t);
+    }
+  }
+  if (!isFinite(dataMin)) { dataMin = 0; dataMax = 1; }
+  if (dataMax <= dataMin) dataMax = dataMin + 1;
+  chart.dataMin = dataMin;
+  chart.dataMax = dataMax;
+
+  let yDataMin = Infinity, yDataMax = -Infinity;
+  for (const s of chart.series) {
+    for (const v of s.y || []) {
+      if (!isFinite(v)) continue;
+      const val = chart.yLog ? (v > 0 ? Math.log10(v) : null) : v;
+      if (val == null) continue;
+      yDataMin = Math.min(yDataMin, val);
+      yDataMax = Math.max(yDataMax, val);
+    }
+  }
+  if (!isFinite(yDataMin)) { yDataMin = 0; yDataMax = 1; }
+  if (yDataMax <= yDataMin) yDataMax = yDataMin + 1;
+  chart.yDataMin = yDataMin;
+  chart.yDataMax = yDataMax;
+
+  let view = chart.view;
+  if (!view) view = { min: dataMin, max: dataMax };
+  view.min = Math.max(dataMin, Math.min(view.min, dataMax));
+  view.max = Math.max(dataMin, Math.min(view.max, dataMax));
+  if (view.max - view.min < (dataMax - dataMin) * 1e-6) {
+    view = { min: dataMin, max: dataMax };
+  }
+  chart.view = view;
+
+  const filtered = chart.series.map((s) => {
+    if (!s.x || !s.x.length) return { ...s, x: [], y: [] };
+    let i0 = 0;
+    while (i0 < s.x.length && txOf(s.x[i0]) < view.min) i0++;
+    let i1 = s.x.length - 1;
+    while (i1 >= 0 && txOf(s.x[i1]) > view.max) i1--;
+    i0 = Math.max(0, i0 - 1);
+    i1 = Math.min(s.x.length - 1, i1 + 1);
+    if (i1 < i0) { i0 = 0; i1 = s.x.length - 1; }
+    return { ...s, x: s.x.slice(i0, i1 + 1), y: s.y.slice(i0, i1 + 1) };
+  });
+
+  const xl = (chart.series[0] && chart.series[0].xlabel) || "";
+  const yl = (chart.series[0] && chart.series[0].ylabel) || "";
+  const isFreq = isFreqLabel(xl);
+  let xTicks;
+  let xLo = view.min;
+  let xHi = view.max;
+  if (chart.xLog) {
+    xTicks = [];
+    for (let k = Math.ceil(view.min - 1e-9); k <= view.max + 1e-9; k++) xTicks.push(k);
+    const span = view.max - view.min;
+    const mergeBoundary = (candidate) => {
+      if (!isFinite(candidate)) return;
+      if (xTicks.some((tick) => Math.abs(tick - candidate) < 1e-9)) return;
+      const candidatePos = (candidate - view.min) / span * pw;
+      xTicks = xTicks.filter(
+        (tick) => Math.abs((tick - view.min) / span * pw - candidatePos) >= 34
+      );
+      xTicks.push(candidate);
+    };
+    mergeBoundary(view.min);
+    mergeBoundary(view.max);
+    xTicks.sort((a, b) => a - b);
+    if (!xTicks.length) xTicks.push(view.min, view.max);
+  } else {
+    const tickCount = Math.max(4, Math.min(8, Math.floor(pw / 65)));
+    xTicks = isFreq
+      ? freqTicks(view.min, view.max)
+      : niceTicks(view.min, view.max, tickCount);
+    const span = view.max - view.min;
+    const mergeBoundary = (candidate) => {
+      if (!isFinite(candidate)) return;
+      const pos = (candidate - view.min) / span * pw;
+      if (xTicks.some((tick) => Math.abs(tick - candidate) < 1e-12)) return;
+      xTicks = xTicks.filter(
+        (tick) => Math.abs((tick - view.min) / span * pw - pos) >= 34
+      );
+      xTicks.push(candidate);
+    };
+    mergeBoundary(view.min);
+    mergeBoundary(view.max);
+    xTicks.sort((a, b) => a - b);
+  }
+  const xa = { lo: xLo, hi: xHi, ticks: xTicks };
+  const xTickItems = xa.ticks.map((tick) => {
+    const value = chart.xLog ? Math.pow(10, tick) : tick;
+    return { tick, value, label: isFreq ? fmtFreqTick(value) : fmtNum(value) };
+  });
+  canvas.dataset.xAxisTicks = xTickItems.map((item) => item.label).join(",");
+  canvas.setAttribute("role", "img");
+  canvas.setAttribute("aria-label",
+    (yl || "曲线") + "；横轴 " + (xl || "数值") +
+    "；刻度 " + xTickItems.map((item) => item.label).join("、"));
+  const autoYa = yAxisFor(filtered, chart.yLog);
+  chart.yOuter = { lo: autoYa.lo, hi: autoYa.hi };
+  let ya = null;
+  if (chart.yView) {
+    const outerSpan = autoYa.hi - autoYa.lo;
+    let lo = Math.max(autoYa.lo, chart.yView.lo);
+    let hi = Math.min(autoYa.hi, chart.yView.hi);
+    if (hi - lo < outerSpan * 1e-6 || hi - lo >= outerSpan * 0.999) {
+      chart.yView = null;
+    } else {
+      chart.yView = { lo, hi };
+      const ticks = [];
+      if (chart.yLog) {
+        for (let k = Math.ceil(lo - 1e-9); k <= hi + 1e-9; k++) ticks.push(k);
+      } else {
+        ticks.push.apply(ticks, niceTicks(lo, hi, 5));
+      }
+      if (!ticks.length) ticks.push(lo, hi);
+      ya = { log: chart.yLog, lo, hi, ticks };
+    }
+  }
+  if (!ya) ya = autoYa;
+  const pxT = (t) => padL + (t - xa.lo) / (xa.hi - xa.lo) * pw;
+  const px = (v) => {
+    const t = txOf(v);
+    return pxT(t == null ? xa.lo : t);
+  };
+  const py = (v) => {
+    const lv = ya.log ? (v > 0 ? Math.log10(v) : ya.lo) : v;
+    return padT + (1 - (lv - ya.lo) / (ya.hi - ya.lo)) * ph;
+  };
 
   ctx.strokeStyle = GRID;
   ctx.fillStyle = AXIS;
   ctx.font = "11px 'Segoe UI', sans-serif";
   ctx.lineWidth = 1;
-  for (const tx of xa.ticks) {
-    const X = px(tx);
+  for (const item of xTickItems) {
+    const X = chart.xLog ? pxT(item.tick) : px(item.tick);
     ctx.beginPath(); ctx.moveTo(X, padT); ctx.lineTo(X, padT + ph); ctx.stroke();
-    ctx.textAlign = "center";
-    ctx.fillText(fmtNum(tx), X, h - padB + 16);
+    const label = item.label;
+    const halfWidth = ctx.measureText(label).width / 2;
+    let labelX = X;
+    if (X - halfWidth < 4) {
+      ctx.textAlign = "left";
+      labelX = 4;
+    } else if (X + halfWidth > w - 4) {
+      ctx.textAlign = "right";
+      labelX = w - 4;
+    } else {
+      ctx.textAlign = "center";
+    }
+    ctx.fillText(label, labelX, h - padB + 16);
   }
   for (const ty of ya.ticks) {
-    const Y = py(ty);
+    const Y = py(ya.log ? Math.pow(10, ty) : ty);
     ctx.beginPath(); ctx.moveTo(padL, Y); ctx.lineTo(padL + pw, Y); ctx.stroke();
     ctx.textAlign = "right";
-    ctx.fillText(fmtNum(ty), padL - 6, Y + 4);
+    const label = ya.log
+      ? "1e" + (Number.isInteger(ty) ? ty : ty.toFixed(2))
+      : fmtNum(ty);
+    ctx.fillText(label, padL - 6, Y + 4);
   }
   ctx.strokeStyle = "#31415f";
   ctx.strokeRect(padL, padT, pw, ph);
@@ -668,10 +2783,14 @@ function drawLine(canvas, series, peaks, height) {
     ctx.restore();
   }
 
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(padL, padT, pw, ph);
+  ctx.clip();
   const legend = document.createElement("div");
   legend.className = "legend";
-  series.forEach((s, i) => {
-    const color = COLORS[i % COLORS.length];
+  filtered.forEach((s, i) => {
+    const color = s.color || COLORS[i % COLORS.length];
     ctx.strokeStyle = color;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
@@ -680,22 +2799,219 @@ function drawLine(canvas, series, peaks, height) {
       if (k === 0) ctx.moveTo(X, Y); else ctx.lineTo(X, Y);
     }
     ctx.stroke();
+    if (s.showPoints || s.x.length <= 2) {
+      ctx.fillStyle = color;
+      for (let k = 0; k < s.x.length; k++) {
+        ctx.beginPath();
+        ctx.arc(px(s.x[k]), py(s.y[k]), 2.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
     const chip = document.createElement("span");
     chip.className = "chip";
     chip.innerHTML = '<span class="swatch" style="background:' + color + '"></span>' + (s.name || ("序列 " + (i + 1)));
     legend.appendChild(chip);
   });
-  if (peaks && peaks.length) {
+  const visPeaks = (chart.peaks || []).filter((p) => p.x >= view.min && p.x <= view.max);
+  if (visPeaks.length) {
     ctx.fillStyle = "#f87171";
-    for (const pk of peaks) {
+    for (const pk of visPeaks) {
       ctx.beginPath();
       ctx.arc(px(pk.x), py(pk.y), 4, 0, Math.PI * 2);
       ctx.fill();
     }
   }
+
+  ctx.restore();
+
+  chart.layout = {
+    padL, padT, pw, ph, w, h, xa, ya, pxT, txOf, py,
+    filtered, view, xl, chart,
+  };
   const existing = canvas.parentElement.querySelector(".legend");
   if (existing) existing.remove();
   canvas.parentElement.appendChild(legend);
+  drawChartOverlay(canvas);
+}
+
+function drawChartOverlay(canvas) {
+  const overlay = canvas._overlay;
+  const chart = canvas._chart;
+  if (!overlay || !chart || !chart.layout) return;
+  const L = chart.layout;
+  const dpr = window.devicePixelRatio || 1;
+  overlay.width = canvas.width;
+  overlay.height = canvas.height;
+  overlay.style.width = canvas.style.width;
+  overlay.style.height = canvas.style.height;
+  const ctx = overlay.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, L.w, L.h);
+  if (chart.hover == null || chart.hover < L.view.min || chart.hover > L.view.max) return;
+
+  const hx = chart.hover;
+  const hxPx = L.pxT(hx);
+  ctx.save();
+  ctx.setLineDash([4, 4]);
+  ctx.strokeStyle = "rgba(226,232,240,0.55)";
+  ctx.beginPath();
+  ctx.moveTo(hxPx, L.padT);
+  ctx.lineTo(hxPx, L.padT + L.ph);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  const rows = [];
+  L.filtered.forEach((s, i) => {
+    let best = -1, bestD = Infinity;
+    for (let k = 0; k < s.x.length; k++) {
+      const txk = L.txOf(s.x[k]);
+      if (txk == null) continue;
+      const d = Math.abs(txk - hx);
+      if (d < bestD) { bestD = d; best = k; }
+    }
+    if (best >= 0) {
+      const X = L.pxT(L.txOf(s.x[best]));
+      const Y = L.py(s.y[best]);
+      ctx.fillStyle = COLORS[i % COLORS.length];
+      ctx.beginPath();
+      ctx.arc(X, Y, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      rows.push({ name: s.name || ("序列 " + (i + 1)), value: s.y[best] });
+    }
+  });
+
+  const xval = chart.xLog ? Math.pow(10, hx) : hx;
+  const lines = [(L.xl || "x") + ": " + fmtNum(xval)]
+    .concat(rows.slice(0, 8).map((r) => r.name + ": " + fmtNum(r.value)));
+  ctx.font = "11px 'Segoe UI', sans-serif";
+  const tw = Math.max.apply(null, lines.map((l) => ctx.measureText(l).width)) + 16;
+  const th = lines.length * 15 + 8;
+  const pointer = chart.pointer || { x: hxPx, y: L.padT + L.ph / 2 };
+  let bx = pointer.x + 12;
+  let by = pointer.y + 12;
+  if (bx + tw > L.w - 4) bx = Math.max(4, pointer.x - tw - 12);
+  if (by + th > L.h - 4) by = Math.max(4, L.h - th - 4);
+  ctx.fillStyle = "rgba(8,13,24,0.95)";
+  ctx.fillRect(bx, by, tw, th);
+  ctx.strokeStyle = "#31415f";
+  ctx.strokeRect(bx, by, tw, th);
+  ctx.fillStyle = "#e7edf8";
+  ctx.textAlign = "left";
+  lines.forEach((l, i) => ctx.fillText(l, bx + 8, by + 15 + i * 15));
+  ctx.restore();
+}
+
+function bindLineInteraction(canvas) {
+  if (canvas._lineBound) return;
+  canvas._lineBound = true;
+  canvas.style.cursor = "crosshair";
+  let raf = null;
+  const schedule = () => {
+    if (raf) return;
+    raf = requestAnimationFrame(() => {
+      raf = null;
+      renderLineChart(canvas);
+    });
+  };
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const chart = canvas._chart;
+    const layout = chart && chart.layout;
+    if (!layout) return;
+    const rect = canvas.getBoundingClientRect();
+    const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+    if (!delta) return;
+    const factor = delta < 0 ? 0.8 : 1.25;
+    if (e.shiftKey) {
+      const y = e.clientY - rect.top;
+      const yfrac = Math.max(0, Math.min(1, (layout.padT + layout.ph - y) / layout.ph));
+      const current = chart.yView || layout.ya;
+      const span = current.hi - current.lo;
+      const anchor = current.lo + yfrac * span;
+      const outer = chart.yOuter || layout.ya;
+      const full = outer.hi - outer.lo;
+      const minSpan = full * 0.001;
+      const newSpan = Math.max(minSpan, Math.min(full, span * factor));
+      let lo = anchor - yfrac * newSpan;
+      let hi = lo + newSpan;
+      if (lo < outer.lo) { lo = outer.lo; hi = lo + newSpan; }
+      if (hi > outer.hi) { hi = outer.hi; lo = hi - newSpan; }
+      chart.yView = (hi - lo >= full * 0.999) ? null : { lo, hi };
+      schedule();
+      return;
+    }
+    const x = e.clientX - rect.left;
+    const frac = Math.max(0, Math.min(1, (x - layout.padL) / layout.pw));
+    const view = chart.view;
+    const span = view.max - view.min;
+    const anchor = view.min + frac * span;
+    const full = chart.dataMax - chart.dataMin;
+    const minSpan = full * 0.0005;
+    const newSpan = Math.max(minSpan, Math.min(full, span * factor));
+    let min = anchor - frac * newSpan;
+    let max = min + newSpan;
+    if (min < chart.dataMin) { min = chart.dataMin; max = min + newSpan; }
+    if (max > chart.dataMax) { max = chart.dataMax; min = max - newSpan; }
+    chart.view = { min, max };
+    schedule();
+  }, { passive: false });
+  canvas.addEventListener("pointerdown", (e) => {
+    const chart = canvas._chart;
+    chart.hover = null;
+    drawChartOverlay(canvas);
+    chart.drag = { startX: e.clientX, startView: { ...chart.view } };
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    canvas.style.cursor = "grabbing";
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    const chart = canvas._chart;
+    const layout = chart && chart.layout;
+    if (!layout) return;
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    chart.pointer = { x, y };
+    if (chart.drag) {
+      const dx = e.clientX - chart.drag.startX;
+      const span = chart.drag.startView.max - chart.drag.startView.min;
+      const shift = -dx / layout.pw * span;
+      let min = chart.drag.startView.min + shift;
+      let max = chart.drag.startView.max + shift;
+      if (min < chart.dataMin) { min = chart.dataMin; max = min + span; }
+      if (max > chart.dataMax) { max = chart.dataMax; min = max - span; }
+      chart.view = { min, max };
+      schedule();
+      return;
+    }
+    if (x >= layout.padL && x <= layout.padL + layout.pw &&
+        y >= layout.padT && y <= layout.padT + layout.ph) {
+      chart.hover = layout.xa.lo + (x - layout.padL) / layout.pw * (layout.xa.hi - layout.xa.lo);
+    } else {
+      chart.hover = null;
+    }
+    drawChartOverlay(canvas);
+  });
+  const endDrag = () => {
+    const chart = canvas._chart;
+    chart.drag = null;
+    canvas.style.cursor = "crosshair";
+  };
+  canvas.addEventListener("pointerup", endDrag);
+  canvas.addEventListener("pointercancel", endDrag);
+  canvas.addEventListener("pointerleave", () => {
+    const chart = canvas._chart;
+    chart.drag = null;
+    chart.hover = null;
+    canvas.style.cursor = "crosshair";
+    drawChartOverlay(canvas);
+  });
+  canvas.addEventListener("dblclick", () => {
+    const chart = canvas._chart;
+    chart.view = { min: chart.dataMin, max: chart.dataMax };
+    chart.yView = null;
+    chart.hover = null;
+    schedule();
+  });
 }
 
 function colormap(t) {
@@ -721,6 +3037,9 @@ function colormap(t) {
 
 function drawImage(canvas, plot) {
   const { ctx, w, h } = fitCanvas(canvas, 340);
+  canvas._imageRedraw = () => drawImage(canvas, plot);
+  installCanvasAutoResize(canvas);
+  scheduleCanvasReflow(canvas);
   const padL = 56, padR = 14, padT = 14, padB = 36;
   const pw = w - padL - padR, ph = h - padT - padB;
   ctx.fillStyle = PLOT_BG;

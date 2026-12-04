@@ -191,7 +191,7 @@ def band_power_summary(f, p):
 
 
 def analyze(path, outdir, seg_sec=None, decimate_fs=None, max_rows=None,
-            cep_max_ms=50.0):
+            cep_max_ms=50.0, env_max_hz=None):
     """对单个 CSV 文件执行完整信号处理流水线并保存 PNG。
 
     Parameters
@@ -208,6 +208,9 @@ def analyze(path, outdir, seg_sec=None, decimate_fs=None, max_rows=None,
         最多读取的数据行数；None 表示读全部。
     cep_max_ms : float, optional
         包络倒谱图的最大 quefrency，单位 ms，cep_max_ms > 0。
+    env_max_hz : float or None, optional
+        包络谱横轴上限，单位 Hz；None 时高频数据自动取 min(Nyquist, 2000)，
+        避免把 0~2 kHz 的包络信息挤在 0~Nyquist 的最左边。
 
     Returns
     -------
@@ -305,40 +308,48 @@ def analyze(path, outdir, seg_sec=None, decimate_fs=None, max_rows=None,
     fig, axs = plt.subplots(3, 2, figsize=(16, 12))
     # 时间轴（秒）
     tt = np.arange(len(xd)) / fs
-    # 波形只画前 5000 个点
-    n_plot = min(len(xd), 5000)
+    # 波形最多画 2000 个点，避免高采样率时糊成一片
+    n_plot = min(len(xd), 2000)
     # 画去趋势后的波形（横轴单位 ms）
-    axs[0, 0].plot(tt[:n_plot] * 1e3, xd[:n_plot], lw=0.2)
-    axs[0, 0].set_title("waveform (detrended, first %.2f ms)" % (n_plot / fs * 1e3))
+    axs[0, 0].plot(tt[:n_plot] * 1e3, xd[:n_plot], lw=0.3)
+    axs[0, 0].set_title("waveform (detrended, first %.3g ms)" % (n_plot / fs * 1e3))
     axs[0, 0].set_xlabel("t / ms")
     axs[0, 0].set_ylabel("amplitude")
+    axs[0, 0].set_xlim(0, tt[n_plot - 1] * 1e3 if n_plot > 1 else 1.0)
     axs[0, 0].grid(True, alpha=0.3)
 
-    # 频率范围按实际采样率生成，避免低采样率数据出现错误标题
+    # 频率轴单位：大范围时用 kHz，避免 6 位数字刻度挤在一起
     nyq = 0.5 * fs
+    use_khz = nyq >= 10000.0
+    fdiv = 1000.0 if use_khz else 1.0
+    funit = "kHz" if use_khz else "Hz"
     f_lo = max(1e-6, float(f[1])) if len(f) > 1 else 1e-6
-    # 画 Welch PSD（对数频率轴，覆盖到奈奎斯特频率）
-    axs[0, 1].semilogx(f[1:], p[1:])
-    axs[0, 1].set_xlim(f_lo, nyq)
-    axs[0, 1].set_title("Welch PSD (%.2g Hz-%.3g kHz, log freq)"
-                        % (f_lo, nyq / 1e3))
-    axs[0, 1].set_xlabel("f / Hz")
+
+    # Welch PSD（对数频率轴，全频段）
+    axs[0, 1].semilogx(f[1:] / fdiv, p[1:])
+    axs[0, 1].set_xlim(max(f_lo / fdiv, 1e-6), nyq / fdiv)
+    axs[0, 1].set_title("Welch PSD (log freq, 0-%.3g %s)" % (nyq / fdiv, funit))
+    axs[0, 1].set_xlabel("f / " + funit)
     axs[0, 1].grid(True, which="both", alpha=0.3)
 
-    # 画 0~Nyquist 的 Welch PSD
+    # Welch PSD（线性频率轴，全频段）
     mask_low = f <= nyq
-    axs[1, 0].semilogy(f[mask_low], p[mask_low])
-    axs[1, 0].set_xlim(0, nyq)
-    axs[1, 0].set_title("Welch PSD (0-%.3g kHz)" % (nyq / 1e3))
-    axs[1, 0].set_xlabel("f / Hz")
+    axs[1, 0].semilogy(f[mask_low] / fdiv, p[mask_low])
+    axs[1, 0].set_xlim(0, nyq / fdiv)
+    axs[1, 0].set_title("Welch PSD (0-%.3g %s)" % (nyq / fdiv, funit))
+    axs[1, 0].set_xlabel("f / " + funit)
     axs[1, 0].grid(True, which="both", alpha=0.3)
 
-    # 画 0~Nyquist 的包络谱
-    emask = (fe <= nyq) & (es > 0)
-    axs[1, 1].semilogy(fe[emask], es[emask])
-    axs[1, 1].set_xlim(0, nyq)
-    axs[1, 1].set_title("envelope spectrum (0-%.3g kHz)" % (nyq / 1e3))
-    axs[1, 1].set_xlabel("f / Hz")
+    # 包络谱：默认缩放到低频段（0~2 kHz），避免有用信息挤在最左边
+    if env_max_hz is None:
+        env_hi = min(nyq, 2000.0)
+    else:
+        env_hi = min(max(float(env_max_hz), 1e-6), nyq)
+    emask = (fe <= env_hi) & (es > 0)
+    axs[1, 1].semilogy(fe[emask] / fdiv, es[emask])
+    axs[1, 1].set_xlim(0, env_hi / fdiv)
+    axs[1, 1].set_title("envelope spectrum (0-%.3g %s)" % (env_hi / fdiv, funit))
+    axs[1, 1].set_xlabel("f / " + funit)
     axs[1, 1].grid(True, which="both", alpha=0.3)
 
     # 画包络倒谱
@@ -346,6 +357,7 @@ def analyze(path, outdir, seg_sec=None, decimate_fs=None, max_rows=None,
     axs[2, 0].set_title("envelope cepstrum (%.1f-%.0f ms)"
                         % (cep_min_s * 1e3, cep_max_ms))
     axs[2, 0].set_xlabel("quefrency / ms")
+    axs[2, 0].set_xlim(cep_min_s * 1e3, cep_max_ms)
     axs[2, 0].grid(True, alpha=0.3)
 
     # 右下角子图关闭坐标轴，用来写摘要文本

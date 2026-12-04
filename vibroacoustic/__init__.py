@@ -15,6 +15,7 @@ from . import (
     order_analysis,  # 阶比分析（角域重采样/阶次谱）
     interp,  # 插值（线性/三次样条）
     peak_detect,  # 峰值检测
+    features,  # 26 维特征提取（时域/频域/包络谱/样本熵）
 )
 
 # 从 fft 子模块平铺导入常用函数
@@ -73,6 +74,13 @@ from .interp import (
 )
 # 从 peak_detect 子模块平铺导入峰值检测函数
 from .peak_detect import find_peaks
+# 从 features 子模块平铺导入特征提取接口
+from .features import (
+    extract_features,  # 26 维特征提取（字典）
+    extract_features_vector,  # 26 维特征提取（numpy 向量）
+    sample_entropy,  # 样本熵
+    FEATURE_NAMES,  # 26 个特征名（顺序）
+)
 
 # 包版本号
 __version__ = "0.1.0"
@@ -88,6 +96,7 @@ __all__ = [
     "order_analysis",
     "interp",
     "peak_detect",
+    "features",
     # fft 模块的公共函数
     "dft",
     "fft_recursive",
@@ -130,4 +139,9 @@ __all__ = [
     "natural_cubic_spline",
     # peak_detect 模块的公共函数
     "find_peaks",
+    # features 模块的公共函数
+    "extract_features",
+    "extract_features_vector",
+    "sample_entropy",
+    "FEATURE_NAMES",
 ]

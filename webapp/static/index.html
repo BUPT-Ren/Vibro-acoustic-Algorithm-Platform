@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>vibroacoustic · 声振算法工作台</title>
-  <link rel="stylesheet" href="static/style.css">
+  <link rel="stylesheet" href="static/style.css?v=58">
 </head>
 <body>
   <header class="topbar">
@@ -19,6 +19,17 @@
       <span id="connStatus" class="pill pill-wait">连接中…</span>
     </div>
   </header>
+
+  <details class="guide">
+    <summary>使用说明</summary>
+    <div class="guide-body">
+      <p>基本流程：左侧选择信号（合成 / 本地数据 / 上传文件）→ 选择算法 → 调整参数 → 运行 → 查看结果。</p>
+      <p>曲线图：滚轮缩放横轴，Shift+滚轮缩放纵轴，拖动平移，双击复位，鼠标悬停可读取坐标值。</p>
+      <p>本地数据/上传文件支持“PSD 分析”；批量对比固定使用第一传感器 AIN1，可选择 PSD 算法、分段与聚合方式，并查看分段 RMS 和爆发段谱。</p>
+      <p>本地数据或上传文件时会出现“批量对比”；默认载入放散7 标注文件，也可搜索并多选任意本地 CSV、逐项修改标签。</p>
+      <p>每次运行会进入“运行历史”，可一键回放；参数可保存成方案；结果可导出 PNG / CSV / JSON。</p>
+    </div>
+  </details>
 
   <div id="offlineBanner" class="banner hidden">
     <strong>没有连到后端。</strong>
@@ -76,6 +87,54 @@
         </div>
       </div>
 
+      <div class="preprocess-box">
+        <div class="preprocess-head">
+          <span class="preprocess-kicker">输入预处理</span>
+          <span class="preprocess-scope">算法运行前</span>
+        </div>
+        <div class="preprocess-select" id="preprocessSelect">
+          <select id="preprocessMode" class="preprocess-native" tabindex="-1" aria-hidden="true">
+            <option value="auto" selected>自动（真实数据去线性趋势，合成不处理）</option>
+            <option value="none">不处理</option>
+            <option value="demean">仅去除均值</option>
+            <option value="detrend">去除均值 + 线性趋势</option>
+          </select>
+          <button type="button" class="preprocess-trigger" id="preprocessTrigger"
+                  aria-haspopup="listbox" aria-expanded="false" aria-controls="preprocessMenu">
+            <span class="preprocess-mark" id="preprocessMark">A</span>
+            <span class="preprocess-copy">
+              <strong id="preprocessTitle">自动预处理</strong>
+              <span id="preprocessMeta">真实数据去趋势，合成数据不处理</span>
+            </span>
+            <span class="preprocess-chevron">⌄</span>
+          </button>
+          <div class="preprocess-menu hidden" id="preprocessMenu" role="listbox"
+               aria-label="选择算法输入预处理方式">
+            <button type="button" class="preprocess-option" role="option" data-value="auto">
+              <span class="preprocess-option-mark">A</span>
+              <span><strong>自动</strong><small>真实数据去趋势，合成数据不处理</small></span>
+              <span class="preprocess-check">✓</span>
+            </button>
+            <button type="button" class="preprocess-option" role="option" data-value="none">
+              <span class="preprocess-option-mark">R</span>
+              <span><strong>保留原信号</strong><small>不处理直流偏置和缓慢漂移</small></span>
+              <span class="preprocess-check">✓</span>
+            </button>
+            <button type="button" class="preprocess-option" role="option" data-value="demean">
+              <span class="preprocess-option-mark">μ</span>
+              <span><strong>仅去除均值</strong><small>保留低频变化和缓慢趋势</small></span>
+              <span class="preprocess-check">✓</span>
+            </button>
+            <button type="button" class="preprocess-option" role="option" data-value="detrend">
+              <span class="preprocess-option-mark">↘</span>
+              <span><strong>去均值 + 线性趋势</strong><small>适合冲击、振动与频谱分析</small></span>
+              <span class="preprocess-check">✓</span>
+            </button>
+          </div>
+        </div>
+        <p id="preprocessHint" class="preprocess-hint"></p>
+      </div>
+
       <div class="preview">
         <div class="preview-head">
           <span>信号预览</span>
@@ -90,7 +149,17 @@
       <div class="card">
         <h2>② 选择算法</h2>
         <div class="algo-row">
-          <select id="algoSelect"></select>
+          <div class="combo" id="algoCombo">
+            <button type="button" class="combo-trigger" id="algoTrigger">
+              <span class="combo-title" id="algoTitle">请选择算法</span>
+              <span class="combo-group" id="algoGroup"></span>
+              <span class="combo-caret">▾</span>
+            </button>
+            <div class="combo-menu hidden" id="algoMenu">
+              <input type="text" class="combo-search" id="algoSearch" placeholder="搜索算法…">
+              <div class="combo-list" id="algoList"></div>
+            </div>
+          </div>
           <button id="runBtn" class="run-btn">▶ 运行</button>
         </div>
         <p class="algo-desc" id="algoDesc"></p>
@@ -100,21 +169,406 @@
       <div class="card">
         <h2>③ 参数</h2>
         <div id="paramsBox" class="params-box"></div>
+        <div class="preset-row">
+          <input type="text" id="presetName" placeholder="方案名（如：放散7默认）">
+          <button type="button" id="savePresetBtn" class="mini-btn">保存方案</button>
+          <select id="presetSelectAlgo"></select>
+          <button type="button" id="loadPresetBtn" class="mini-btn">加载</button>
+        </div>
+        <p class="hint">把当前参数存成命名方案（按算法分别保存），下次选同一算法可一键加载。</p>
       </div>
 
       <div class="card result-card">
         <div class="result-head">
           <h2>④ 结果</h2>
-          <span id="runStatus" class="muted"></span>
+          <div class="result-tools">
+            <div class="scale-toggle hidden" id="scaleToggle">
+              <button type="button" data-scale="auto" class="active">自动</button>
+              <button type="button" data-scale="linear">线性</button>
+              <button type="button" data-scale="log">对数</button>
+            </div>
+            <span id="yScaleNote" class="scale-note hidden"></span>
+            <button type="button" id="exportPngBtn" class="mini-btn hidden">导出 PNG</button>
+            <button type="button" id="exportDataBtn" class="mini-btn hidden">导出数据</button>
+            <span id="runStatus" class="muted"></span>
+          </div>
         </div>
+        <p class="hint">“导出 PNG”保存当前图；“导出数据”按结果类型保存 CSV / JSON / TXT。</p>
         <div id="summaryBox" class="summary-box"></div>
         <div id="plotWrap" class="plot-wrap"></div>
         <div id="tableWrap" class="table-wrap"></div>
         <pre id="textOut" class="text-out hidden"></pre>
       </div>
+
+      <div class="card history-card">
+        <div class="result-head">
+          <h2>运行历史</h2>
+          <button type="button" id="clearHistoryBtn" class="mini-btn">清空</button>
+        </div>
+        <p class="hint">每次成功运行会记录算法、信号、参数和摘要；点“回放”可恢复并重跑，记录保存在浏览器本地。</p>
+        <div id="historyList" class="history-list"></div>
+      </div>
+
+      <div class="card psd-card hidden" id="psdCard">
+        <div class="result-head">
+          <h2>PSD 分析</h2>
+          <button type="button" id="psdRunBtn" class="run-btn">运行 PSD</button>
+        </div>
+        <p class="algo-desc">对当前本地/上传 CSV 计算单边功率谱；支持 Welch、周期图、多窗谱、Burg，可按分段聚合或只用爆发段。</p>
+        <div class="grid2">
+          <div>
+            <label>通道</label>
+            <select id="psdChannel" title="AIN1/AIN2 对应 CSV 的两个信号列；单通道文件只有 AIN1，选 AIN2 会提示不支持。">
+              <option value="AIN1">AIN1</option>
+              <option value="AIN2">AIN2</option>
+            </select>
+          </div>
+          <div>
+            <label>分段长度</label>
+            <select id="psdSegment" title="每段时长：越长频率分辨率越高，但越不利于捕捉短时爆发；0.5 s 适合看瞬态，1–2 s 适合稳定谱。">
+              <option value="0.5">0.5 s</option>
+              <option value="1" selected>1 s</option>
+              <option value="2">2 s</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid2">
+          <div>
+            <label>PSD 方法</label>
+            <select id="psdMethod" title="Welch 方差低；周期图分辨率高但方差大；多窗谱泄漏小；Burg 是参数化谱，峰更尖。">
+              <option value="welch" selected>Welch</option>
+              <option value="periodogram">周期图</option>
+              <option value="multitaper">多窗谱</option>
+              <option value="burg">Burg AR</option>
+            </select>
+          </div>
+          <div>
+            <label>对比方法（可选）</label>
+            <select id="psdMethod2" title="叠加第二种 PSD 方法做对比；两者绝对幅值可能不同，重点看形状和频带相对能量。">
+              <option value="">不对比</option>
+              <option value="welch">Welch</option>
+              <option value="periodogram">周期图</option>
+              <option value="multitaper">多窗谱</option>
+              <option value="burg">Burg AR</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid2">
+          <div>
+            <label>分段聚合</label>
+            <select id="psdAggregate" title="对每段 PSD 的聚合：中位数抗爆发；均值/P95/最大值保留短时爆发能量。">
+              <option value="median" selected>中位数</option>
+              <option value="mean">均值</option>
+              <option value="p95">P95</option>
+              <option value="max">最大值</option>
+            </select>
+          </div>
+          <div>
+            <label>Welch 每段点数</label>
+            <select id="psdNperseg" title="Welch 每段点数；1.024 MHz 下 16384 点约 62.5 Hz 分辨率，点数越大分辨率越高、方差越大。">
+              <option value="16384" selected>16384</option>
+              <option value="32768">32768</option>
+              <option value="65536">65536</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid2">
+          <div>
+            <label>窗函数</label>
+            <select id="psdWindow" title="Hann 通用；Hamming 旁瓣更低；Blackman 旁瓣最低但主瓣更宽，适合强动态范围。">
+              <option value="hann" selected>Hann</option>
+              <option value="hamming">Hamming</option>
+              <option value="blackman">Blackman</option>
+            </select>
+          </div>
+          <div>
+            <label>Burg 阶数</label>
+            <select id="psdBurgOrder" title="Burg AR 阶数；阶数越高谱峰越尖，也越容易产生虚假峰。一般 16–32 足够。">
+              <option value="16">16</option>
+              <option value="32" selected>32</option>
+              <option value="64">64</option>
+            </select>
+          </div>
+        </div>
+        <label class="psd-check">
+          <input type="checkbox" id="psdBurst" title="只对 RMS 超过阈值的段算 PSD；适合间歇性泄漏，底噪数据通常不要勾选。">
+          只用爆发段（按每秒 RMS 筛选）
+        </label>
+        <div class="grid2">
+          <div>
+            <label>爆发阈值 RMS（留空自动）</label>
+            <input type="number" id="psdBurstThreshold" placeholder="如 0.5" title="绝对 RMS 阈值；留空时自动用“中位数 + 5×MAD”。">
+          </div>
+        </div>
+        <details class="psd-help">
+          <summary>参数说明（每个控件的含义与选法）</summary>
+          <div class="psd-help-body">
+            <table>
+              <thead>
+                <tr><th>控件</th><th>详细说明</th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>通道</td>
+                  <td>AIN1 / AIN2 对应 CSV 的第二、三列。双通道数据建议两个都看；单通道 CSV 只有 AIN1，选 AIN2 会提示不支持。山东数据里 AIN2 的低频幅值明显更高，两个通道不要直接混在一起比较。</td>
+                </tr>
+                <tr>
+                  <td>分段长度</td>
+                  <td>把整文件切成多长的段再算 PSD。段越长频率分辨率越高，但段数越少、对短时事件越不敏感；0.5 s 更适合看瞬态爆发，1–2 s 更适合看稳定谱。</td>
+                </tr>
+                <tr>
+                  <td>PSD 方法</td>
+                  <td>Welch 分段平均、方差低，适合一般噪声和泄漏谱；周期图不分段平均，分辨率高但方差大；多窗谱用 DPSS 多窗平均，频谱泄漏更小，适合窄带和强动态范围；Burg AR 是参数化谱，峰更尖，但阶数过高会产生虚假峰。</td>
+                </tr>
+                <tr>
+                  <td>对比方法</td>
+                  <td>再叠加一种方法到同一张图上，用来比较估计器差异。不同方法的绝对幅值可能不同，重点看曲线形状和四个频带的相对能量，不要只看谁高谁低。</td>
+                </tr>
+                <tr>
+                  <td>分段聚合</td>
+                  <td>对每段的 PSD 做统计：中位数抗爆发，适合底噪；均值会保留爆发段的能量；P95 和最大值专门用来观察间歇性事件。山东小泄漏的中位数 PSD 看起来和底噪差不多，但均值/P95 会差 30 dB 以上。</td>
+                </tr>
+                <tr>
+                  <td>Welch 每段点数</td>
+                  <td>只影响 Welch。1.024 MHz 下 16384 点约 62.5 Hz 分辨率；点数越大频率分辨率越高、方差越大、计算越慢。看 1–10 kHz 细节可以选 32768/65536。</td>
+                </tr>
+                <tr>
+                  <td>窗函数</td>
+                  <td>Hann 通用、旁瓣较低；Hamming 第一旁瓣更低但两端不为零；Blackman 旁瓣最低、主瓣最宽，适合强动态范围。没有特殊理由时用 Hann。</td>
+                </tr>
+                <tr>
+                  <td>Burg 阶数</td>
+                  <td>AR 模型阶数。阶数越高谱峰越尖，但越容易产生虚假峰；一般 16–32 足够，只有在明确存在窄带成分时才考虑 64。</td>
+                </tr>
+                <tr>
+                  <td>只用爆发段</td>
+                  <td>先按每秒 RMS 筛选高能量段，再只对这些段算 PSD。适合山东这种间歇性泄漏；底噪数据通常不要勾选，否则可能没有段可选。</td>
+                </tr>
+                <tr>
+                  <td>爆发阈值 RMS</td>
+                  <td>绝对 RMS 阈值，单位与信号一致。留空时自动用“中位数 + 5×MAD”；山东小泄漏可以用 0.5 左右，底噪的每秒 RMS 通常在 0.04–0.19。</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </details>
+        <div id="psdStatus" class="muted"></div>
+        <div id="psdSummary" class="summary-box"></div>
+        <div id="psdChartWrap" class="plot-wrap"></div>
+      </div>
+
+      <div class="card batch-card hidden" id="batchCard">
+        <div class="result-head">
+          <h2>⑤ 批量对比</h2>
+          <button id="batchRunBtn" class="run-btn">运行批量对比</button>
+        </div>
+        <p class="algo-desc">默认载入放散7 标注文件，也可搜索并多选任意本地 CSV。可调通道、分段、聚合方式和爆发段筛选，结果包含分段 RMS、按标签叠加的 PSD、爆发段 PSD 和包络谱。仅当恰好有两种标签时启用二分类演示。</p>
+        <div class="batch-file-summary">
+          <span id="batchFileSummary">正在载入文件…</span>
+        </div>
+        <div id="batchFiles" class="batch-files"></div>
+        <div class="batch-add">
+          <label>从本地数据添加 CSV</label>
+          <input type="text" id="batchSearch" placeholder="搜索文件路径，如 山东燃气管网">
+          <div class="batch-picker-toolbar">
+            <span id="batchDatasetCount">尚未勾选文件</span>
+            <div class="batch-picker-actions">
+              <button type="button" id="batchSelectAllBtn" class="mini-btn">全选当前结果</button>
+              <button type="button" id="batchClearSelBtn" class="mini-btn">清空选择</button>
+            </div>
+          </div>
+          <div id="batchDataset" class="batch-picker" role="group" aria-label="可添加的数据文件"></div>
+          <p class="hint">单击整行即可勾选；可连续选择多个文件，再统一添加。</p>
+          <div class="grid2">
+            <div>
+              <label>标签</label>
+              <select id="batchAddLabel">
+                <option value="auto" selected>自动推断</option>
+                <option value="正常">正常</option>
+                <option value="泄漏">泄漏</option>
+                <option value="底噪">底噪</option>
+                <option value="敲击">敲击</option>
+                <option value="未标注">未标注</option>
+              </select>
+            </div>
+            <div>
+              <label>&nbsp;</label>
+              <button type="button" id="batchAddBtn" class="mini-btn">添加选中文件</button>
+            </div>
+          </div>
+        </div>
+        <div class="batch-psd-settings">
+          <h3>功率谱算法设置</h3>
+          <div class="grid2">
+            <div>
+              <label>PSD 算法</label>
+              <select id="batchPsdMethod" title="Welch 方差低；周期图分辨率高但方差大；多窗谱泄漏小；Burg AR 频率峰更尖。">
+                <option value="welch" selected>Welch</option>
+                <option value="periodogram">周期图</option>
+                <option value="multitaper">多窗谱</option>
+                <option value="burg">Burg AR</option>
+              </select>
+            </div>
+            <div>
+              <label>通道</label>
+              <div class="batch-locked-channel">
+                <span class="batch-locked-mark">1</span>
+                <span>
+                  <strong>AIN1 · 传感器 1</strong>
+                  <small>批量对比固定使用第一通道</small>
+                </span>
+              </div>
+            </div>
+          </div>
+          <div class="grid2">
+            <div>
+              <label>分段长度</label>
+              <select id="batchPsdSegment" title="每个文件按该时长切段；段长越长频率分辨率越高，但更容易掩盖短暂爆发。">
+                <option value="0.5">0.5 s</option>
+                <option value="1" selected>1 s</option>
+                <option value="2">2 s</option>
+                <option value="5">5 s</option>
+                <option value="10">10 s</option>
+              </select>
+            </div>
+            <div>
+              <label>分段聚合</label>
+              <select id="batchPsdAggregate" title="均值保留爆发能量；中位数抗偶发冲击；P95 强调强段；最大值最容易受单段异常影响。">
+                <option value="mean" selected>均值</option>
+                <option value="median">中位数</option>
+                <option value="p95">P95</option>
+                <option value="max">最大值</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid2">
+            <div>
+              <label>窗函数</label>
+              <select id="batchPsdWindow" title="Hann 通用；Hamming 第一旁瓣更低；Blackman 旁瓣最低但主瓣更宽。">
+                <option value="hann" selected>Hann</option>
+                <option value="hamming">Hamming</option>
+                <option value="blackman">Blackman</option>
+              </select>
+            </div>
+            <div>
+              <label>Welch 每段点数</label>
+              <select id="batchPsdNperseg" title="点数越大，频率分辨率越高、方差越大；只对 Welch 生效。">
+                <option value="16384" selected>16384</option>
+                <option value="32768">32768</option>
+                <option value="65536">65536</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid2">
+            <div>
+              <label>Burg 阶数</label>
+              <select id="batchPsdBurgOrder" title="阶数越高谱峰越尖，也越容易产生虚假峰；只对 Burg AR 生效。">
+                <option value="16">16</option>
+                <option value="32" selected>32</option>
+                <option value="64">64</option>
+              </select>
+            </div>
+            <div>
+              <label>爆发段筛选</label>
+              <select id="batchBurstStrategy" title="Top-k 适合比较间歇性泄漏的强爆发；阈值模式适合已知固定幅值标准的场景。">
+                <option value="none" selected>不单独对比</option>
+                <option value="topk">Top-k RMS</option>
+                <option value="threshold">RMS 阈值</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid2">
+            <div>
+              <label>Top-k 段数</label>
+              <input type="number" id="batchBurstTopK" value="3" min="1" step="1">
+            </div>
+            <div>
+              <label>RMS 阈值（留空自动）</label>
+              <input type="number" id="batchBurstThreshold" placeholder="例：0.5">
+            </div>
+          </div>
+          <p id="batchPsdMethodHelp" class="hint"></p>
+        </div>
+        <div class="grid2">
+          <div>
+            <label>每文件最大行数（需覆盖分析时长）</label>
+            <input type="number" id="batchMaxRows" value="200000">
+          </div>
+          <div>
+            <label>目标采样率 Hz（留空不抽）</label>
+            <input type="number" id="batchDecimateFs" value="256000">
+          </div>
+        </div>
+        <div id="batchRuntime" class="batch-runtime" data-state="idle" aria-live="polite">
+          <div class="batch-runtime-main">
+            <span class="batch-runtime-label">运行时长</span>
+            <strong id="batchRuntimeValue" class="batch-runtime-value">00:00.0</strong>
+          </div>
+          <span id="batchRuntimeMeta" class="batch-runtime-meta">等待运行</span>
+        </div>
+        <div id="batchStatus" class="muted"></div>
+        <div id="batchCompareNote" class="hint"></div>
+        <p class="batch-snr-note">
+          SNR 口径：最高 10% 分段 RMS 作为信号参考，最低 30% 分段 RMS 作为噪声参考；
+          SNR = 20·log10（信号 RMS / 噪声 RMS）。不足 2 个分段时显示“—”。
+        </p>
+        <div id="batchSummary" class="batch-summary"></div>
+        <div id="batchCharts" class="batch-charts"></div>
+        <div id="batchTable" class="table-wrap"></div>
+        <button id="batchExportBtn" class="ghost-btn hidden">导出特征表 CSV</button>
+      </div>
+
+      <div class="card ai-card" id="aiCard">
+        <div class="result-head">
+          <h2>⑥ AI 结果解读</h2>
+          <span id="aiConfigStatus" class="pill pill-wait">检查配置…</span>
+        </div>
+        <p class="algo-desc">把最近一次算法、PSD 或批量对比结果的结构化摘要交给后端配置的 AI。只发送摘要和指标，不上传完整原始波形。</p>
+        <div class="ai-config-panel">
+          <div class="ai-config-head">
+            <span>分析设置</span>
+            <span class="ai-privacy">仅发送概要</span>
+          </div>
+          <div class="ai-settings-grid">
+            <label class="ai-field">
+              <span>分析对象</span>
+              <select id="aiSource">
+                <option value="auto" selected>自动（最近结果）</option>
+                <option value="algorithm">当前算法结果</option>
+                <option value="psd">PSD 分析结果</option>
+                <option value="batch">批量对比结果</option>
+              </select>
+            </label>
+            <label class="ai-field">
+              <span>解读风格</span>
+              <select id="aiStyle">
+                <option value="concise" selected>简洁解读</option>
+                <option value="review">技术评审</option>
+                <option value="troubleshoot">异常排查</option>
+              </select>
+            </label>
+          </div>
+          <label class="ai-field ai-question-field">
+            <span>重点问题 <small>可选</small></span>
+            <input type="text" id="aiQuestion" placeholder="例如：底噪与敲击的主要差异是什么？">
+          </label>
+          <div class="ai-run-row">
+            <button type="button" id="aiRunBtn" class="run-btn">分析当前结果</button>
+            <div id="aiStatus" class="ai-status" role="status" aria-live="polite"></div>
+          </div>
+        </div>
+        <div id="aiResultToolbar" class="ai-result-toolbar hidden">
+          <span>分析结果</span>
+          <div class="ai-result-actions">
+            <button type="button" id="aiToggleBtn" class="mini-btn hidden" aria-expanded="true" aria-controls="aiOutput">收起分析</button>
+            <button type="button" id="aiCopyBtn" class="mini-btn hidden">复制分析</button>
+          </div>
+        </div>
+        <div id="aiOutput" class="ai-output hidden"></div>
+      </div>
     </section>
   </main>
 
-  <script src="static/app.js"></script>
+  <script src="static/app.js?v=58"></script>
 </body>
 </html>

@@ -1,28 +1,63 @@
-# vibroacoustic
+# vibroacoustic 声振算法工作台
 
-声振一体化传感器信号处理算法库。把原来的 `algorithm_source` 精简算法封装为标准 Python 包，支持 `pip install` 与直接 `import`。
+`vibroacoustic` 是一个声振一体化信号处理算法库，同时提供一个可在浏览器中直接运行的 Web 工作台。项目覆盖基础谱分析、滤波与去噪、包络解调、时频分解、阶比分析、特征提取和批量诊断。
 
-## 安装
+## 主要能力
 
-开发环境建议以可编辑模式安装：
+- `vibroacoustic` Python 包：当前 Web 算法目录收录 43 个入口、9 个分组，核心依赖仅 numpy / scipy。
+- Web 工作台：合成信号、本地 CSV、上传文件、算法参数、交互图表、运行历史和结果导出。
+- PSD 分析：Welch、周期图、多窗谱、Burg AR，支持 AIN1/AIN2、分段聚合和爆发段。
+- 批量对比：任意本地 CSV、按标签分组、分段 RMS、PSD 对比、特征表和 CSV 导出。
+- AI 结果解读：支持简洁解读、技术评审、异常排查三种风格。
+- 统一预处理：不处理、仅去均值、去均值 + 线性趋势。
 
-```powershell
-pip install -e .
-```
+## 快速启动 Web
 
-只安装核心（仅 numpy / scipy）：
-
-```powershell
-pip install .
-```
-
-需要小波、EMD、VMD、CSV 流水线等可选能力时：
+需要 Python 3.7 或更高版本，建议先安装项目依赖：
 
 ```powershell
-pip install .[wavelet,emd,vmd,pipeline]
+python -m pip install -e ".[full]"
 ```
 
-## 使用
+启动本地 Web 服务：
+
+```powershell
+python webapp\server.py
+```
+
+浏览器打开：
+
+```text
+http://127.0.0.1:8000
+```
+
+指定端口：
+
+```powershell
+python webapp\server.py 9000
+```
+
+Web 后端只使用 Python 标准库 `http.server`，不需要额外安装 Flask/FastAPI。
+
+## AI 结果解读配置
+
+AI 密钥只保存在后端，不会写入前端。首次使用可复制环境变量模板：
+
+```powershell
+Copy-Item .env.example .env
+```
+
+编辑 `.env`，填写实际服务信息：
+
+```text
+VIBRO_AI_API_KEY=你的密钥
+VIBRO_AI_BASE_URL=https://api.deepseek.com/v1
+VIBRO_AI_MODEL=deepseek-chat
+```
+
+项目根目录的 `.env` 已加入 `.gitignore`。也可以直接通过同名环境变量覆盖 `.env` 中的配置。
+
+## Python 调用
 
 ```python
 import numpy as np
@@ -34,21 +69,59 @@ x = np.sin(2 * np.pi * 50 * t)
 
 xd = detrend_demean(x)
 f, p = welch_psd(xd, fs)
-fe, spec = envelope_spectrum(xd, fs)
+fe, env_spec = envelope_spectrum(xd, fs)
 ```
 
-也可以按子模块调用，例如 `vibroacoustic.denoise.ssa(...)`、`vibroacoustic.decompose.ewt(...)`。
-
-真实 CSV 数据流水线（需要 pandas / matplotlib）：
+真实 CSV 流水线：
 
 ```python
 from vibroacoustic.pipeline import analyze
 
-analyze("数据/放散7/稳压-3KPA.csv", "results")
+analyze("数据/old_files/放散7/稳压-3KPA.csv", "results")
 ```
 
-## 目录
+也可以按子模块调用，例如 `vibroacoustic.denoise.ssa(...)`、`vibroacoustic.decompose.ewt(...)`。
 
-- `vibroacoustic/`：算法包（各算法子模块 + `pipeline.py`）
-- `run_real_pipeline.py`：CSV 流水线命令行入口
-- `compare_features.py` / `plot_compare.py`：放散7 正常 vs 泄漏对比分析脚本
+## 目录说明
+
+| 路径 | 内容 |
+| --- | --- |
+| `vibroacoustic/` | 核心算法包及 CSV 流水线 |
+| `webapp/` | Web 后端、算法目录和前端三件套 |
+| `notes/算法数学推导/` | 算法公式与推导文档 |
+| `数据/` | 原始数据，体积大，不进入 Git |
+| `results/` | 分析结果和生成图，不进入 Git |
+| `tmp/` | 临时文件，不进入 Git |
+| `AGENTS.md` | 开发、测试和 Git 工作流约定 |
+
+## 数据格式
+
+真实 CSV 默认采用以下格式：
+
+1. 第 1 行：采样率与采集时间等元信息。
+2. 第 2 行：通道增益等元信息。
+3. 第 3 行：列名，如 `Time(s),dev1/AIN1,dev1/AIN2`。
+4. 后续行：时间列和信号列。
+
+单通道文件只有 AIN1；双通道文件可选择 AIN1 或 AIN2。原始数据和生成结果均不纳入版本库。
+
+## 文档入口
+
+- [Web 前端说明](webapp/README.md)
+- [算法包模块说明](vibroacoustic/README.md)
+- [算法数学推导导航](notes/算法数学推导/README.md)
+- [完整接口说明与分析报告](接口说明与分析报告.md)
+- [算法应用场景速查](算法应用场景速查.md)
+- [项目成果与结论汇总](项目成果与结论汇总.md)
+
+## 测试与开发
+
+基础检查：
+
+```powershell
+python -m compileall -q vibroacoustic webapp
+python -c "import vibroacoustic"
+node --check webapp/static/app.js
+```
+
+具体算法自测、真实数据验证、Git 提交规范和前端冒烟测试要求见 [AGENTS.md](AGENTS.md)。

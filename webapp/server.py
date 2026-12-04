@@ -24,6 +24,8 @@ import sys
 import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib import error as urlerror
+from urllib import request as urlrequest
 from urllib.parse import urlparse
 
 try:
@@ -33,12 +35,35 @@ except Exception:
     pass
 
 import numpy as np
+import pandas as pd
+from scipy import signal as sg
+from scipy.signal.windows import dpss
 
 # 把仓库根目录加入 sys.path，保证能 import vibroacoustic
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(HERE)
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
+
+
+def _load_local_env():
+    """读取项目根目录 .env；已有环境变量优先。"""
+    env_path = os.path.join(REPO_ROOT, ".env")
+    if not os.path.isfile(env_path):
+        return
+    with open(env_path, "r", encoding="utf-8") as fh:
+        for raw in fh:
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = value
+
+
+_load_local_env()
 
 DATA_ROOT = os.path.join(REPO_ROOT, "数据")
 WEBAPP_ROOT = HERE
@@ -49,7 +74,110 @@ for _d in (UPLOAD_DIR, OUTPUT_DIR):
 
 import vibroacoustic  # noqa: E402
 import vibroacoustic.pipeline  # noqa: E402  # 显式导入，pipeline 不在 __init__ 的平铺列表里
+from vibroacoustic.features import FEATURE_NAMES, extract_features  # noqa: E402
 from catalog import ALGORITHMS, GROUPS, BRIEFS, by_id  # noqa: E402
+
+CLASSIFIER_FEATURES = [name for name in FEATURE_NAMES if name != "mean"]
+
+
+AI_BASE_PROMPT = """你是一名有现场经验的声振信号分析工程师，正在和同事讨论刚跑出的结果。
+只能依据用户给出的结构化摘要作答，不得编造未提供的数值或事实。用中文，表达自然、直接。
+如果用户提出了具体问题，先回答该问题，不要机械复述整张表。
+严格区分“数据直接显示的现象”和“可能的物理解释”，但不要为了区分而强行套用固定章节。
+最多引用 8 个关键数值，只提真正影响判断的局限。"""
+
+AI_STYLE_PROMPTS = {
+    "concise": """默认简洁模式：一般控制在 300–500 个中文字符。
+先用一两句话给出结论，再给最多 3 条关键证据；最后只用一两句话提醒最重要的风险或下一步。
+不要使用“现象/物理解释/算法伪差/局限/建议”全套标题，不要逐项罗列输入指标。""",
+    "review": """技术评审模式：控制在 600–900 个中文字符。
+可以保留 2–3 个短标题，但重点解释为什么这些特征支持当前判断，以及哪一项证据最值得复核。
+不要把所有字段都复述一遍。""",
+    "troubleshoot": """异常排查模式：控制在 400–700 个中文字符。
+优先指出最可疑的物理机制或算法伪差，并给出 3–5 个按优先级排列的验证步骤。
+没有证据时必须明确说“不确定”，不要把猜测写成结论。""",
+}
+
+AI_STYLE_LIMITS = {"concise": 700, "review": 1400, "troubleshoot": 1100}
+
+
+def _normalize_ai_style(style):
+    return style if style in AI_STYLE_PROMPTS else "concise"
+
+
+def _ai_config():
+    """读取后端 AI 配置；密钥只保存在服务端环境变量中。"""
+    api_key = (os.environ.get("VIBRO_AI_API_KEY")
+               or os.environ.get("OPENAI_API_KEY") or "").strip()
+    base_url = (os.environ.get("VIBRO_AI_BASE_URL")
+                or "https://api.openai.com/v1").rstrip("/")
+    model = (os.environ.get("VIBRO_AI_MODEL")
+             or "gpt-4.1-mini").strip()
+    return {"configured": bool(api_key), "base_url": base_url, "model": model,
+            "api_key": api_key}
+
+
+def _call_ai_analysis(context, question, style="concise"):
+    """调用 OpenAI 兼容的 Chat Completions 接口。"""
+    cfg = _ai_config()
+    style = _normalize_ai_style(style)
+    if not cfg["configured"]:
+        raise ValueError(
+            "AI 接口未配置。请在后端设置 VIBRO_AI_API_KEY，"
+            "并可选用 VIBRO_AI_BASE_URL、VIBRO_AI_MODEL。"
+        )
+    context_text = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
+    if len(context_text) > 80000:
+        raise ValueError("分析上下文过大，请减少文件数量或缩小 RMS 分段数据")
+    question = (question or "").strip()[:2000]
+    user_text = "以下是前端当前结果的结构化摘要：\n" + context_text
+    if question:
+        user_text += "\n\n用户特别关注：" + question
+    body = json.dumps({
+        "model": cfg["model"],
+        "messages": [
+            {"role": "system", "content":
+                AI_BASE_PROMPT + "\n\n" + AI_STYLE_PROMPTS[style]},
+            {"role": "user", "content": user_text},
+        ],
+        "temperature": 0.35,
+        "max_tokens": AI_STYLE_LIMITS[style],
+    }, ensure_ascii=False).encode("utf-8")
+    req = urlrequest.Request(
+        cfg["base_url"] + "/chat/completions",
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + cfg["api_key"],
+        },
+        method="POST",
+    )
+    try:
+        with urlrequest.urlopen(req, timeout=60) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except urlerror.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        try:
+            err_obj = json.loads(detail)
+            detail = ((err_obj.get("error") or {}).get("message")
+                      or detail)
+        except Exception:
+            pass
+        raise RuntimeError("AI 接口返回 HTTP %d：%s" % (exc.code, detail[:1000]))
+    except urlerror.URLError as exc:
+        raise RuntimeError("无法连接 AI 接口：%s" % exc.reason)
+    try:
+        content = payload["choices"][0]["message"]["content"]
+    except Exception:
+        raise RuntimeError("AI 接口返回格式不符合 Chat Completions 规范")
+    if isinstance(content, list):
+        content = "\n".join(
+            part.get("text", "") for part in content if isinstance(part, dict)
+        )
+    content = str(content or "").strip()
+    if not content:
+        raise RuntimeError("AI 接口返回了空结果")
+    return content
 
 
 # --------------------------------------------------------------------------- #
@@ -126,6 +254,30 @@ def _make_presets():
 PRESETS = _make_presets()
 PRESET_BY_ID = {p["id"]: p for p in PRESETS}
 
+# 放散7 的 8 个明确标注文件（与 compare_features.py 口径一致）
+BATCH_FILES = [
+    ("正常", "old_files/放散7/底噪/VK2026731155713.csv"),
+    ("正常", "old_files/放散7/底噪/VK2026731155731.csv"),
+    ("正常", "old_files/放散7/稳压-3KPA.csv"),
+    ("泄漏", "old_files/放散7/放-2.7KPA.csv"),
+    ("泄漏", "old_files/放散7/放2-2.7KPA.csv"),
+    ("泄漏", "old_files/放散7/放3-3KPA.csv"),
+    ("泄漏", "old_files/放散7/放2-3KPA.csv"),
+    ("泄漏", "old_files/放散7/放-3KPA.csv"),
+]
+
+BATCH_COLUMNS = [
+    ("file", "文件"), ("label", "标签"), ("fs", "fs Hz"), ("n", "点数"),
+    ("raw_mean", "原始均值"),
+    ("rms", "RMS"), ("snr_db", "SNR dB"), ("peak", "峰值"), ("crest_factor", "峰值因子"),
+    ("kurtosis", "峭度"), ("sample_entropy", "样本熵"),
+    ("e_0_1k", "0–1k %"), ("e_1_10k", "1–10k %"),
+    ("e_10_100k", "10–100k %"), ("e_100_500k", "100–500k %"),
+    ("spectral_centroid", "谱质心 Hz"), ("dominant_freq", "主频 Hz"),
+    ("env_peak_freq", "包络主峰 Hz"), ("env_peak_amp", "包络主峰幅值"),
+    ("env_crest", "包络峭度比"),
+]
+
 
 # --------------------------------------------------------------------------- #
 # 工具函数
@@ -192,6 +344,11 @@ def _downsample_idx(n, max_pts):
     return np.unique(np.linspace(0, n - 1, max_pts).astype(np.int64))
 
 
+def _waveform_cap(signal_type):
+    """波形图显示点数的安全上限：合成信号少、真实数据多。"""
+    return 500 if signal_type == "synthetic" else 5000
+
+
 def _series(x, y, name, max_pts=2000, xlabel="", ylabel=""):
     x = np.asarray(x, dtype=np.float64).ravel()
     y = np.asarray(y, dtype=np.float64).ravel()
@@ -212,6 +369,11 @@ def _float_list(arr):
     return [float(v) for v in arr]
 
 
+def _label_order(label):
+    """批量对比中的标签显示顺序。"""
+    return {"正常": 0, "底噪": 1, "泄漏": 2, "敲击": 3}.get(label, 4)
+
+
 def _stats(arr):
     arr = np.asarray(arr, dtype=np.float64).ravel()
     if arr.size == 0:
@@ -223,6 +385,732 @@ def _stats(arr):
         "mean": float(np.nanmean(arr)),
         "std": float(np.nanstd(arr)),
         "ptp": float(np.nanmax(arr) - np.nanmin(arr)),
+    }
+
+
+def _band_ratios(f, p):
+    """四个关注频带的能量占比（%）。"""
+    bands = [(0, 1e3), (1e3, 10e3), (10e3, 100e3), (100e3, 500e3)]
+    total = float(np.trapz(p, f))
+    out = []
+    for lo, hi in bands:
+        m = (f >= lo) & (f <= hi)
+        out.append(float(100.0 * np.trapz(p[m], f[m]) / total)
+                   if total > 0 and np.any(m) else 0.0)
+    return out
+
+
+def _load_batch_signal(path, params):
+    """读取批量信号的第一通道（AIN1），再按目标采样率抽稀。"""
+    meta = vibroacoustic.pipeline.read_meta(path)
+    fs = float(meta["fs"])
+    channel = "AIN1"
+    max_rows = params.get("max_rows")
+    nrows = int(max_rows) if max_rows not in (None, "") and int(max_rows) > 0 else None
+    # 分块读取可以避免 pandas 为整段 CSV 一次申请多列临时数组。
+    # 对约 900 MB 的双通道文件，完整读取 10 秒时这一点尤其重要。
+    chunks = []
+    remaining = nrows
+    reader = pd.read_csv(
+        path, skiprows=3, header=None, usecols=[1], dtype=np.float32,
+        nrows=nrows, chunksize=500000,
+    )
+    for frame in reader:
+        chunks.append(frame.iloc[:, 0].to_numpy(dtype=np.float32, copy=True))
+        if remaining is not None:
+            remaining -= len(frame)
+            if remaining <= 0:
+                break
+    if not chunks:
+        raise ValueError("有效数据点不足 16 个")
+    x = np.concatenate(chunks)
+    x = x[np.isfinite(x)]
+    if len(x) < 16:
+        raise ValueError("有效数据点不足 16 个")
+    target = params.get("decimate_fs")
+    if target and fs > float(target):
+        x, fs = vibroacoustic.pipeline.decimate(x, fs, float(target))
+        fs = float(fs)
+    x = x.astype(np.float64, copy=False)
+    return x, fs, channel
+
+
+def _aggregate_psd(matrix, method):
+    """沿分段维度聚合 PSD。"""
+    arr = np.asarray(matrix, dtype=np.float64)
+    if method == "mean":
+        return arr.mean(axis=0)
+    if method == "median":
+        return np.median(arr, axis=0)
+    if method == "p95":
+        return np.percentile(arr, 95, axis=0)
+    return arr.max(axis=0)
+
+
+def _estimate_segment_snr(rms):
+    """用低能量段估噪声、P95 段估信号，计算分段信噪比。"""
+    values = np.asarray(rms, dtype=np.float64)
+    values = values[np.isfinite(values) & (values >= 0)]
+    if len(values) < 2:
+        return None, None, None
+    ordered = np.sort(values)
+    noise_count = max(1, int(np.ceil(len(ordered) * 0.30)))
+    signal_count = max(1, int(np.ceil(len(ordered) * 0.10)))
+    noise = float(np.median(ordered[:noise_count]))
+    signal = float(np.median(ordered[-signal_count:]))
+    if noise <= 0 or signal <= 0:
+        return None, noise, signal
+    return float(20.0 * np.log10(signal / noise)), noise, signal
+
+
+def _segmented_psd(x, fs, params):
+    """返回统一频率轴、逐段 PSD 矩阵、RMS 与段中心时间。"""
+    method = params.get("psd_method") or "welch"
+    if method not in PSD_METHOD_LABELS:
+        method = "welch"
+    seg_s = float(params.get("segment_s") or 1.0)
+    seg_s = max(0.25, min(seg_s, 10.0))
+    seg_n = max(256, int(seg_s * fs))
+    if len(x) < seg_n:
+        seg_n = len(x)
+    starts = list(range(0, len(x) - seg_n + 1, seg_n))[:120]
+    if not starts:
+        starts = [0]
+    freqs = None
+    rows = []
+    rms = []
+    times = []
+    for start in starts:
+        seg = np.asarray(x[start:start + seg_n], dtype=np.float64)
+        if len(seg) < 16:
+            continue
+        seg = vibroacoustic.detrend_demean(seg)
+        _, f, p = _select_batch_psd(seg, fs, params)
+        if freqs is None:
+            freqs = np.asarray(f, dtype=np.float64)
+        if len(f) != len(freqs):
+            continue
+        rows.append(np.asarray(p, dtype=np.float64))
+        rms.append(float(np.sqrt(np.mean(seg ** 2))))
+        times.append(float((start + 0.5 * len(seg)) / fs))
+    if not rows:
+        raise ValueError("没有可分析的有效分段")
+    return (method, np.asarray(freqs, dtype=np.float64),
+            np.vstack(rows), np.asarray(rms), np.asarray(times))
+
+
+def _burst_segment_indices(rms, params):
+    """按 Top-k 或 RMS 阈值选爆发段，返回索引与可读规则。"""
+    values = np.asarray(rms, dtype=np.float64)
+    strategy = params.get("burst_strategy") or "none"
+    if strategy == "none":
+        return None, None, None
+    if strategy == "topk":
+        k = max(1, min(int(params.get("burst_top_k") or 3), len(values)))
+        used = np.argsort(values)[-k:][::-1]
+        return np.sort(used), None, "Top-%d RMS" % k
+    threshold = params.get("burst_threshold")
+    if threshold in (None, ""):
+        med = float(np.median(values))
+        mad = float(np.median(np.abs(values - med)))
+        threshold = med + 5.0 * 1.4826 * mad
+    else:
+        threshold = float(threshold)
+    used = np.where(values >= float(threshold))[0]
+    if not len(used):
+        used = np.array([int(np.argmax(values))])
+    return used, float(threshold), "RMS ≥ %.3g" % float(threshold)
+
+
+def _batch_metrics(path, label, rel, params):
+    """单文件批量分析：分段统计、关键指标、特征和分组谱曲线。"""
+    x, fs, channel = _load_batch_signal(path, params)
+    method, f, psd_matrix, rms, times = _segmented_psd(x, fs, params)
+    aggregate = params.get("aggregate") or "mean"
+    if aggregate not in ("mean", "median", "p95", "max"):
+        aggregate = "mean"
+    p = np.maximum(_aggregate_psd(psd_matrix, aggregate), 1e-30)
+    b0, b1, b2, b3 = _band_ratios(f, p)
+    snr_db, snr_noise_rms, snr_signal_rms = _estimate_segment_snr(rms)
+    xd = vibroacoustic.detrend_demean(x)
+    feats = extract_features(xd, fs)
+    row = {
+        "file": rel, "label": label,
+        "fs": float(fs), "n": int(len(x)),
+        "raw_mean": float(np.mean(x)),
+        "snr_db": snr_db,
+        "snr_noise_rms": snr_noise_rms,
+        "snr_signal_rms": snr_signal_rms,
+        "e_0_1k": b0, "e_1_10k": b1, "e_10_100k": b2, "e_100_500k": b3,
+    }
+    for k in FEATURE_NAMES:
+        row[k] = float(feats[k])
+    fe, es = vibroacoustic.envelope_spectrum(xd, fs)
+    curves = {
+        "psd_f": np.asarray(f, dtype=np.float64),
+        "psd": p,
+        "env_f": np.asarray(fe, dtype=np.float64),
+        "env": np.maximum(np.asarray(es, dtype=np.float64), 1e-30),
+    }
+    burst_used, threshold, burst_rule = _burst_segment_indices(rms, params)
+    if burst_used is not None:
+        burst_p = np.maximum(
+            _aggregate_psd(psd_matrix[burst_used], aggregate), 1e-30
+        )
+        curves["burst_f"] = np.asarray(f, dtype=np.float64)
+        curves["burst"] = burst_p
+    rms_item = {
+        "path": rel,
+        "label": label,
+        "t": [float(v) for v in times],
+        "rms": [float(v) for v in rms],
+        "n_burst": int(len(burst_used)) if burst_used is not None else 0,
+        "burst_rule": burst_rule,
+    }
+    return row, curves, rms_item, {
+        "method": method,
+        "channel": channel,
+        "aggregate": aggregate,
+        "rule": burst_rule,
+        "threshold": threshold,
+    }
+
+
+def _average_group_spectra(items, kind, psd_label="Welch"):
+    """把同标签文件的谱曲线插值到共同频点后取平均。
+
+    包络谱先按每个文件自身的均值归一化，避免文件长度和绝对增益掩盖
+    频率结构；PSD 保留绝对幅值，便于观察底噪与泄漏的能量差。
+    """
+    f_key = kind + "_f"
+    y_key = kind
+    curves = []
+    global_fmax = 0.0
+    for item in items:
+        f = np.asarray(item["curves"][f_key], dtype=np.float64)
+        y = np.asarray(item["curves"][y_key], dtype=np.float64)
+        mask = np.isfinite(f) & np.isfinite(y) & (f > 0)
+        if not np.any(mask):
+            continue
+        f = f[mask]
+        y = y[mask]
+        if kind == "env":
+            y = y / (float(np.mean(y)) + 1e-30)
+        curves.append((item["label"], f, y))
+        global_fmax = max(global_fmax, float(f[-1]))
+
+    if not curves or global_fmax <= 1.0:
+        return {"series": [], "note": "没有可用于谱对比的数据。"}
+
+    grid = np.geomspace(1.0, global_fmax, 720)
+    labels = sorted(set(item[0] for item in curves), key=_label_order)
+    series = []
+    for label in labels:
+        arrays = []
+        for lab, f, y in curves:
+            if lab != label:
+                continue
+            arrays.append(np.interp(grid, f, y, left=np.nan, right=np.nan))
+        if not arrays:
+            continue
+        stack = np.vstack(arrays)
+        count = np.sum(np.isfinite(stack), axis=0)
+        total = np.sum(np.where(np.isfinite(stack), stack, 0.0), axis=0)
+        avg = np.divide(total, count, out=np.full(len(grid), np.nan),
+                        where=count > 0)
+        valid = np.isfinite(avg)
+        if not np.any(valid):
+            continue
+        series.append({
+            "name": label,
+            "x": [float(v) for v in grid[valid]],
+            "y": [float(v) for v in np.maximum(avg[valid], 1e-30)],
+            "xlabel": "频率（Hz，对数坐标）",
+            "ylabel": ((psd_label + " PSD（信号单位²/Hz）") if kind in ("psd", "burst")
+                       else "包络谱（每文件均值归一化）"),
+        })
+    if kind in ("psd", "burst"):
+        note = psd_label + "：同标签文件逐点平均；频率轴为对数，PSD 保留绝对幅值。"
+    else:
+        note = "每个文件先按自身包络谱均值归一化，再按标签逐点平均；频率轴为对数。"
+    return {"series": series, "note": note}
+
+
+def _fit_stump(X, y):
+    """在给定样本上找最佳单特征单阈值（决策树桩）。"""
+    best = None
+    for j in range(X.shape[1]):
+        vals = np.unique(X[:, j])
+        if len(vals) < 2:
+            continue
+        for t in (vals[:-1] + vals[1:]) / 2.0:
+            pred = (X[:, j] > t).astype(int)
+            acc = float(np.mean(pred == y))
+            if best is None or acc > best[0]:
+                best = (acc, j, float(t))
+    return best
+
+
+def _stump_classifier(rows):
+    """留一交叉验证的单阈值分类器（不依赖 sklearn）。"""
+    class_labels = sorted(set(r["label"] for r in rows), key=_label_order)
+    if len(rows) < 4 or len(class_labels) != 2:
+        return None
+    positive = "泄漏" if "泄漏" in class_labels else (
+        "敲击" if "敲击" in class_labels else class_labels[-1]
+    )
+    negative = class_labels[0] if class_labels[1] == positive else class_labels[1]
+    X = np.array([[r[k] for k in CLASSIFIER_FEATURES] for r in rows],
+                 dtype=np.float64)
+    y = np.array([1 if r["label"] == positive else 0 for r in rows], dtype=int)
+    preds = []
+    for i in range(len(y)):
+        mask = np.ones(len(y), dtype=bool)
+        mask[i] = False
+        best = _fit_stump(X[mask], y[mask])
+        preds.append(0 if best is None else int(X[i, best[1]] > best[2]))
+    acc = float(np.mean(np.array(preds) == y))
+    best = _fit_stump(X, y)
+    if best is None:
+        return {"accuracy": acc, "rule": None}
+    _, j, t = best
+    left_y = y[X[:, j] <= t]
+    right_y = y[X[:, j] > t]
+    left = positive if len(left_y) and np.mean(left_y) >= 0.5 else negative
+    right = positive if len(right_y) and np.mean(right_y) >= 0.5 else negative
+    return {
+        "accuracy": acc,
+        "positive": positive,
+        "negative": negative,
+        "rule": {"feature": CLASSIFIER_FEATURES[j], "threshold": t,
+                 "left": left, "right": right},
+    }
+
+
+def _batch_payload(file_items, params):
+    params = dict(params)
+    params["channel"] = "AIN1"
+    rows = []
+    curve_items = []
+    rms_items = []
+    settings = None
+    psd_method = params.get("psd_method") or "welch"
+    if psd_method not in PSD_METHOD_LABELS:
+        psd_method = "welch"
+    psd_method_label = PSD_METHOD_LABELS[psd_method]
+    for item in file_items:
+        rel = item.get("path")
+        if not rel:
+            continue
+        full = _resolve_dataset(rel)
+        label = item.get("label", "未标注")
+        row, curves, rms_item, item_settings = _batch_metrics(
+            full, label, rel, params
+        )
+        rows.append(row)
+        curve_items.append({"label": label, "curves": curves})
+        rms_items.append(rms_item)
+        settings = item_settings
+
+    labels = sorted(set(r["label"] for r in rows), key=_label_order)
+    metric_keys = [k for k, _ in BATCH_COLUMNS
+                   if k not in ("file", "label", "fs", "n")]
+    summary = []
+    for lab in labels:
+        subset = [r for r in rows if r["label"] == lab]
+        item = {"label": lab, "files": len(subset)}
+        for k in metric_keys:
+            values = [float(r[k]) for r in subset
+                      if r[k] is not None and np.isfinite(float(r[k]))]
+            item[k] = float(np.mean(values)) if values else None
+        summary.append(item)
+
+    band_keys = ["e_0_1k", "e_1_10k", "e_10_100k", "e_100_500k"]
+    band_series = []
+    for lab in labels:
+        subset = [r for r in rows if r["label"] == lab]
+        band_series.append({
+            "name": lab,
+            "values": [float(np.mean([r[k] for r in subset])) for k in band_keys],
+        })
+
+    try:
+        classifier = _stump_classifier(rows)
+    except Exception:
+        classifier = None
+    burst_enabled = settings is not None and settings.get("rule") is not None
+    aggregate = settings.get("aggregate", "mean") if settings else "mean"
+    aggregate_label = {
+        "mean": "均值", "median": "中位数", "p95": "P95", "max": "最大值"
+    }.get(aggregate, "均值")
+
+    return {
+        "ok": True,
+        "rows": rows,
+        "columns": [{"key": k, "label": l} for k, l in BATCH_COLUMNS],
+        "labels": labels,
+        "summary": summary,
+        "plots": {
+            "band_energy": {
+                "groups": ["0–1k", "1–10k", "10–100k", "100–500k"],
+                "series": band_series,
+            },
+            "env_peak": {
+                "files": [r["file"] for r in rows],
+                "labels": [r["label"] for r in rows],
+                "values": [float(r["env_peak_freq"]) for r in rows],
+            },
+            "psd_compare": _average_group_spectra(
+                curve_items, "psd", psd_method_label
+            ),
+            "burst_compare": (
+                _average_group_spectra(curve_items, "burst", psd_method_label)
+                if burst_enabled else {
+                    "series": [],
+                    "note": "未启用爆发段筛选。"
+                }
+            ),
+            "envelope_compare": _average_group_spectra(curve_items, "env"),
+            "rms_series": rms_items,
+        },
+        "psd_method": psd_method,
+        "psd_method_label": psd_method_label,
+        "channel": settings.get("channel", "AIN1") if settings else "AIN1",
+        "segment_s": float(params.get("segment_s") or 1.0),
+        "aggregate": aggregate,
+        "aggregate_label": aggregate_label,
+        "burst_enabled": burst_enabled,
+        "burst_strategy": params.get("burst_strategy") or "none",
+        "burst_top_k": int(params.get("burst_top_k") or 3),
+        "burst_threshold": params.get("burst_threshold"),
+        "snr_method": "20·log10(P95段RMS / 低能量30%段RMS)",
+        "classifier": classifier,
+    }
+
+
+def _pipeline_charts(path, params):
+    """为一键流水线返回 5 个可交互子图的数据。"""
+    meta = vibroacoustic.pipeline.read_meta(path)
+    fs = float(meta["fs"])
+    x = vibroacoustic.pipeline.load_signal(path, max_rows=params.get("max_rows"))
+    seg_sec = params.get("seg_sec")
+    if seg_sec:
+        n = int(float(seg_sec) * fs)
+        if n < len(x):
+            x = x[:n]
+    target = params.get("decimate_fs")
+    if target and fs > float(target):
+        x, fs = vibroacoustic.pipeline.decimate(x, fs, float(target))
+        fs = float(fs)
+    xd = vibroacoustic.detrend_demean(x)
+    nyq = 0.5 * fs
+
+    n_plot = min(len(xd), 2000)
+    t = np.arange(n_plot) / fs * 1e3
+    charts = [{
+        "title": "波形（去趋势，前 %.3g ms）" % (n_plot / fs * 1e3),
+        "xLog": False,
+        "yLog": False,
+        "series": [_series(t, xd[:n_plot], "波形", xlabel="时间 (ms)", ylabel="幅值")],
+    }]
+
+    nperseg = min(len(xd), 2 ** 14)
+    f, p = vibroacoustic.welch_psd(xd, fs, nperseg=nperseg)
+    if len(f) > 3:
+        idx = np.unique(np.geomspace(1, len(f) - 1, 800).astype(np.int64))
+    else:
+        idx = np.arange(len(f))
+    charts.append({
+        "title": "Welch PSD（对数频率）",
+        "xLog": True,
+        "yLog": True,
+        "series": [_series(f[idx], p[idx], "PSD", xlabel="频率 (Hz)", ylabel="功率谱密度")],
+    })
+    charts.append({
+        "title": "Welch PSD（线性频率）",
+        "xLog": False,
+        "yLog": True,
+        "series": [_series(f, p, "PSD", xlabel="频率 (Hz)", ylabel="功率谱密度")],
+    })
+
+    fe, es = vibroacoustic.envelope_spectrum(xd, fs)
+    env_max = params.get("env_max_hz")
+    env_hi = min(nyq, 2000.0) if env_max is None else min(max(float(env_max), 1e-6), nyq)
+    m = (fe <= env_hi) & (es > 0)
+    charts.append({
+        "title": "包络谱（0–%.3g kHz）" % (env_hi / 1e3),
+        "xLog": False,
+        "yLog": True,
+        "series": [_series(fe[m], es[m], "包络谱", xlabel="频率 (Hz)", ylabel="包络谱幅值")],
+    })
+
+    cep_max_ms = float(params.get("cep_max_ms") or 50.0)
+    cep_min_ms = 0.1
+    env = vibroacoustic.hilbert_envelope(xd)
+    env = env - np.mean(env)
+    cep = vibroacoustic.real_cepstrum(env ** 2)
+    start = max(1, int(cep_min_ms / 1000.0 * fs))
+    n_cep = min(len(cep) - start, max(1, int(cep_max_ms / 1000.0 * fs) - start))
+    qf = np.arange(start, start + n_cep) / fs * 1e3
+    charts.append({
+        "title": "包络倒谱（%.1f–%.1f ms）" % (cep_min_ms, (qf[-1] if len(qf) else cep_max_ms)),
+        "xLog": False,
+        "yLog": False,
+        "series": [_series(qf, cep[start:start + n_cep], "倒谱", xlabel="倒频率 (ms)", ylabel="幅值")],
+    })
+    return charts
+
+
+_DPSS_CACHE = {}
+
+
+def _dpss_tapers(n, nw=3.5, k=5):
+    key = (int(n), float(nw), int(k))
+    if key not in _DPSS_CACHE:
+        _DPSS_CACHE[key] = dpss(int(n), float(nw), Kmax=int(k), sym=False)
+    return _DPSS_CACHE[key]
+
+
+def _psd_welch_segment(x, fs, nperseg, window):
+    nper = int(min(max(nperseg, 256), len(x)))
+    return sg.welch(x, fs=fs, window=window, nperseg=nper,
+                    noverlap=nper // 2, detrend="linear", scaling="density")
+
+
+def _psd_periodogram_segment(x, fs, window):
+    return sg.periodogram(x, fs=fs, window=window, detrend="linear", scaling="density")
+
+
+def _psd_multitaper_segment(x, fs, nw, k):
+    sub = min(len(x), 65536)
+    if sub < 256:
+        return _psd_periodogram_segment(x, fs, "hann")
+    tapers = _dpss_tapers(sub, nw, k)
+    acc = np.zeros(sub // 2 + 1)
+    count = 0
+    for start in range(0, len(x) - sub + 1, sub):
+        seg = x[start:start + sub]
+        seg = sg.detrend(seg - np.mean(seg))
+        for taper in tapers:
+            X = np.fft.rfft(seg * taper)
+            acc += np.abs(X) ** 2
+        count += 1
+    if count == 0:
+        seg = sg.detrend(x - np.mean(x))
+        for taper in tapers:
+            X = np.fft.rfft(seg * taper)
+            acc += np.abs(X) ** 2
+        count = 1
+    psd = acc / (count * len(tapers) * fs)
+    psd[1:-1] *= 2.0
+    f = np.fft.rfftfreq(sub, 1.0 / fs)
+    return f, psd
+
+
+def _burg_coeffs(x, order):
+    x = np.asarray(x, dtype=np.float64)
+    n = len(x)
+    p = int(min(order, max(1, n // 10)))
+    a = np.zeros(p + 1)
+    a[0] = 1.0
+    f = x.copy()
+    b = x.copy()
+    sigma2 = float(np.dot(x, x) / n)
+    for m in range(1, p + 1):
+        ef = f[1:]
+        eb = b[:-1]
+        den = float(np.dot(ef, ef) + np.dot(eb, eb))
+        k = -2.0 * float(np.dot(ef, eb)) / den if den > 0 else 0.0
+        a_prev = a.copy()
+        for i in range(1, m):
+            a[i] = a_prev[i] + k * a_prev[m - i]
+        a[m] = k
+        sigma2 *= (1.0 - k * k)
+        f = ef + k * eb
+        b = eb + k * ef
+    return a, max(sigma2, 1e-30)
+
+
+def _psd_burg_segment(x, fs, order, n_freqs=1200):
+    x = sg.detrend(x[:min(len(x), 262144)])
+    a, sigma2 = _burg_coeffs(x, order)
+    f = np.linspace(0.0, 0.5 * fs, int(n_freqs))
+    w = 2.0 * np.pi * f / fs
+    A = np.ones(len(f), dtype=np.complex128)
+    for i in range(1, len(a)):
+        A += a[i] * np.exp(-1j * w * i)
+    psd = sigma2 / (fs * np.abs(A) ** 2)
+    psd[1:-1] *= 2.0
+    return f, psd
+
+
+PSD_METHOD_LABELS = {
+    "welch": "Welch",
+    "periodogram": "周期图",
+    "multitaper": "多窗谱",
+    "burg": "Burg AR",
+}
+
+
+def _select_batch_psd(x, fs, params):
+    """按批量界面参数计算一条单边 PSD，并返回规范化方法名。"""
+    method = params.get("psd_method") or "welch"
+    if method not in PSD_METHOD_LABELS:
+        method = "welch"
+    window = params.get("window") or "hann"
+    if window not in ("hann", "hamming", "blackman"):
+        window = "hann"
+    nperseg = int(params.get("nperseg") or 16384)
+    burg_order = int(params.get("burg_order") or 32)
+    mt_nw = float(params.get("mt_nw") or 3.5)
+    mt_k = int(params.get("mt_k") or 5)
+    if method == "welch":
+        f, p = _psd_welch_segment(x, fs, nperseg, window)
+    elif method == "periodogram":
+        f, p = _psd_periodogram_segment(x, fs, window)
+    elif method == "multitaper":
+        f, p = _psd_multitaper_segment(x, fs, mt_nw, mt_k)
+    else:
+        f, p = _psd_burg_segment(x, fs, burg_order)
+    return method, np.asarray(f, dtype=np.float64), np.maximum(
+        np.asarray(p, dtype=np.float64), 1e-30
+    )
+
+
+def _psd_pack(f, p, max_pts=800):
+    f = np.asarray(f, dtype=np.float64)
+    p = np.asarray(p, dtype=np.float64)
+    m = (f > 0) & np.isfinite(p) & (p > 0)
+    f = f[m]
+    p = p[m]
+    if len(f) <= max_pts:
+        idx = np.arange(len(f))
+    else:
+        idx = np.unique(np.geomspace(1, len(f), max_pts).astype(np.int64) - 1)
+        idx = np.clip(idx, 0, len(f) - 1)
+    return [float(v) for v in f[idx]], [float(v) for v in p[idx]]
+
+
+def _psd_band_summary(f, p):
+    f = np.asarray(f, dtype=np.float64)
+    p = np.asarray(p, dtype=np.float64)
+    total = float(np.trapz(p, f))
+    out = []
+    for lo, hi in [(0, 1e3), (1e3, 10e3), (10e3, 100e3), (100e3, 500e3)]:
+        m = (f >= lo) & (f <= hi)
+        frac = float(np.trapz(p[m], f[m]) / total * 100.0) if total > 0 and np.any(m) else 0.0
+        out.append(frac)
+    return out
+
+
+def _psd_payload(path, params):
+    meta = vibroacoustic.pipeline.read_meta(path)
+    fs = float(meta["fs"])
+    channel = params.get("channel") or "AIN1"
+    with open(path, "r", encoding="utf-8") as fh:
+        header = [next(fh) for _ in range(3)]
+    ncols = len(header[2].strip().split(","))
+    if channel == "AIN2" and ncols < 3:
+        raise ValueError("该文件只有单通道 AIN1，没有 AIN2")
+    usecols = [1, 2] if ncols >= 3 else [1]
+    col = 0 if channel == "AIN1" else 1
+    methods = [m for m in (params.get("methods") or ["welch"])
+               if m in PSD_METHOD_LABELS][:2]
+    if not methods:
+        methods = ["welch"]
+    seg_s = float(params.get("segment_s") or 1.0)
+    seg_n = int(seg_s * fs)
+    seg_n = max(4096, min(seg_n, int(2.0 * fs)))
+    aggregate = params.get("aggregate") or "median"
+    if aggregate not in ("mean", "median", "p95", "max"):
+        aggregate = "median"
+    burst_mode = bool(params.get("burst_mode"))
+    burst_thr = params.get("burst_threshold")
+    nperseg = int(params.get("nperseg") or 16384)
+    window = params.get("window") or "hann"
+    burg_order = int(params.get("burg_order") or 32)
+    mt_nw = float(params.get("mt_nw") or 3.5)
+    mt_k = int(params.get("mt_k") or 5)
+
+    rms_list = []
+    method_psds = {m: [] for m in methods}
+    method_freqs = {m: None for m in methods}
+    reader = pd.read_csv(path, skiprows=3, header=None, usecols=usecols,
+                         dtype=np.float32, chunksize=seg_n)
+    for chunk in reader:
+        x = chunk.iloc[:, col].to_numpy(dtype=np.float64)
+        if len(x) < 4096:
+            continue
+        xd = vibroacoustic.detrend_demean(x)
+        rms_list.append(float(np.sqrt(np.mean(xd ** 2))))
+        for m in methods:
+            if m == "welch":
+                f, p = _psd_welch_segment(xd, fs, nperseg, window)
+            elif m == "periodogram":
+                f, p = _psd_periodogram_segment(xd, fs, window)
+            elif m == "multitaper":
+                f, p = _psd_multitaper_segment(xd, fs, mt_nw, mt_k)
+            else:
+                f, p = _psd_burg_segment(xd, fs, burg_order)
+            method_freqs[m] = f
+            method_psds[m].append(p)
+        if len(rms_list) >= 120:
+            break
+
+    if not rms_list:
+        raise ValueError("没有读到有效数据段")
+    rms_arr = np.asarray(rms_list)
+    threshold = None
+    used = np.arange(len(rms_arr))
+    if burst_mode:
+        if burst_thr is None or float(burst_thr) <= 0:
+            med = float(np.median(rms_arr))
+            mad = float(np.median(np.abs(rms_arr - med)))
+            threshold = med + 5.0 * 1.4826 * mad
+        else:
+            threshold = float(burst_thr)
+        sel = np.where(rms_arr >= threshold)[0]
+        if len(sel):
+            used = sel
+
+    series = []
+    summary = [
+        "通道 %s · 段长 %.2f s · %d 段 · 聚合 %s" %
+        (channel, seg_s, len(rms_list), {"mean": "均值", "median": "中位数",
+                                         "p95": "P95", "max": "最大值"}[aggregate]),
+    ]
+    if burst_mode:
+        summary.append("爆发阈值 %.3g，选中 %d/%d 段" % (threshold, len(used), len(rms_list)))
+
+    for m in methods:
+        arr = np.vstack(method_psds[m])[used]
+        if aggregate == "mean":
+            p = arr.mean(axis=0)
+        elif aggregate == "median":
+            p = np.median(arr, axis=0)
+        elif aggregate == "p95":
+            p = np.percentile(arr, 95, axis=0)
+        else:
+            p = arr.max(axis=0)
+        f = method_freqs[m]
+        x, y = _psd_pack(f, p)
+        series.append({"name": PSD_METHOD_LABELS[m], "x": x, "y": y,
+                       "xlabel": "频率 (Hz)", "ylabel": "PSD"})
+        bands = _psd_band_summary(f, p)
+        summary.append("%s 频带能量: 0–1k %.1f%%, 1–10k %.1f%%, 10–100k %.1f%%, 100–500k %.1f%%"
+                       % (PSD_METHOD_LABELS[m], bands[0], bands[1], bands[2], bands[3]))
+
+    return {
+        "ok": True,
+        "channel": channel,
+        "segment_s": seg_s,
+        "aggregate": aggregate,
+        "burst_mode": burst_mode,
+        "burst_threshold": threshold,
+        "n_segments": len(rms_list),
+        "n_used": len(used),
+        "series": series,
+        "summary": summary,
     }
 
 
@@ -260,6 +1148,34 @@ def _materialize(sig_cfg):
 # --------------------------------------------------------------------------- #
 # 算法执行
 # --------------------------------------------------------------------------- #
+PREPROCESS_LABELS = {
+    "none": "不处理",
+    "demean": "去除均值",
+    "detrend": "去除均值 + 线性趋势",
+}
+
+
+def _preprocess_signal(x, sig_cfg, entry=None):
+    """按请求对算法输入做统一预处理，返回信号和实际采用的方式。"""
+    requested = sig_cfg.get("preprocess") or "auto"
+    if requested not in ("auto", "none", "demean", "detrend"):
+        requested = "auto"
+    if requested == "auto":
+        if entry is not None and entry.get("func") == "detrend_demean":
+            mode = "none"
+        else:
+            mode = ("detrend"
+                    if sig_cfg.get("type") in ("csv", "upload") else "none")
+    else:
+        mode = requested
+    x = np.asarray(x, dtype=np.float64)
+    if mode == "demean":
+        x = x - np.mean(x)
+    elif mode == "detrend":
+        x = vibroacoustic.detrend_demean(x)
+    return x, mode
+
+
 def _run_algorithm(entry, sig_cfg):
     module = importlib.import_module("vibroacoustic." + entry["module"])
     fn = getattr(module, entry["func"])
@@ -279,11 +1195,14 @@ def _run_algorithm(entry, sig_cfg):
             x = x[:_next_pow2_le(len(x))]
         if len(x) < 2:
             raise ValueError("信号长度不足")
+        x, preprocess = _preprocess_signal(x, sig_cfg, entry)
         extra["fs"] = fs
         extra["label"] = label
+        extra["signal_type"] = sig_cfg.get("type", "synthetic")
         extra["n0"] = n0
         extra["n"] = len(x)
         extra["x_in"] = x
+        extra["preprocess"] = preprocess
 
         if input_mode == "two_signal":
             lag = int(params.pop("lag_samples"))
@@ -307,9 +1226,25 @@ def _run_algorithm(entry, sig_cfg):
                 kwargs["fs"] = fs
 
     elif input_mode == "window":
-        kwargs = {p["name"]: params[p["name"]] for p in entry["params"]}
-        extra["fs"] = None
-        extra["label"] = "窗函数"
+        x, fs, label = _materialize(sig_cfg)
+        n_eff = max(1, min(int(params.get("n") or 256), len(x)))
+        x_use, preprocess = _preprocess_signal(x[:n_eff], sig_cfg, entry)
+        buf = io.StringIO()
+        t0 = time.perf_counter()
+        with contextlib.redirect_stdout(buf):
+            w = fn(n=n_eff, sym=bool(params.get("sym", True)))
+        y = np.asarray(x_use, dtype=np.float64) * np.asarray(w, dtype=np.float64)
+        elapsed = time.perf_counter() - t0
+        extra["fs"] = fs
+        extra["label"] = label
+        extra["signal_type"] = sig_cfg.get("type", "synthetic")
+        extra["n0"] = len(x)
+        extra["n"] = n_eff
+        extra["x_in"] = y
+        extra["preprocess"] = preprocess
+        extra["stdout"] = buf.getvalue()
+        extra["window_n"] = n_eff
+        return y, extra, elapsed
 
     elif input_mode == "csv_path":
         stype = sig_cfg.get("type")
@@ -322,14 +1257,16 @@ def _run_algorithm(entry, sig_cfg):
             path = _resolve_dataset(rel)
         extra["path"] = path
         extra["label"] = os.path.basename(path)
+        extra["signal_type"] = stype
         if entry["func"] in ("load_signal", "analyze"):
             meta = vibroacoustic.pipeline.read_meta(path)
             extra["fs"] = float(meta["fs"])
         if entry["func"] == "analyze":
             kwargs = {"path": path, "outdir": OUTPUT_DIR}
-            for k in ("seg_sec", "decimate_fs", "max_rows"):
+            for k in ("seg_sec", "decimate_fs", "max_rows", "env_max_hz"):
                 if params.get(k) is not None:
                     kwargs[k] = params[k]
+            extra["pipeline_params"] = params
         else:
             kwargs = {"path": path}
             for k, v in params.items():
@@ -379,11 +1316,18 @@ def _run_algorithm(entry, sig_cfg):
 def _fmt_curve(entry, raw, extra):
     name = entry["title"]
     xl, yl = entry["xlabel"], entry["ylabel"]
+
+    def _make(series_list):
+        p = {"kind": "line", "series": series_list}
+        if entry["func"] == "power_spectrum":
+            p["summary"] = ["备注：单段加窗谱本来就是用来看短时窗内频谱的，毛刺多是正常的。"]
+        return p
+
     if isinstance(raw, (tuple, list)) and len(raw) == 2:
         a, b = raw
         a = np.asarray(a); b = np.asarray(b)
         if a.ndim == 1 and b.ndim == 1 and abs(len(a) - len(b)) <= 1:
-            return {"kind": "line", "series": [_series(a, b, name, xlabel=xl, ylabel=yl)]}
+            return _make([_series(a, b, name, xlabel=xl, ylabel=yl)])
     arr = np.asarray(raw)
     if np.iscomplexobj(arr):
         arr = np.abs(arr)
@@ -409,7 +1353,7 @@ def _fmt_curve(entry, raw, extra):
         x = np.arange(len(arr), dtype=np.float64) - (len(arr) - 1) / 2.0
     else:
         x = np.arange(len(arr), dtype=np.float64)
-    return {"kind": "line", "series": [_series(x, arr, name, xlabel=xl, ylabel=yl)]}
+    return _make([_series(x, arr, name, xlabel=xl, ylabel=yl)])
 
 
 def _fmt_signal(entry, raw, extra):
@@ -446,48 +1390,69 @@ def _fmt_signal(entry, raw, extra):
         x = np.arange(out_n) / float(fs)
     else:
         x = np.arange(out_n, dtype=np.float64)
-    s = _series(x, arr, entry["title"], xlabel=xlabel, ylabel=ylabel)
+    cap = _waveform_cap(extra.get("signal_type", "csv"))
+    if out_n > cap:
+        x = x[:cap]
+        arr_view = arr[:cap]
+        if xlabel.startswith("时间"):
+            cap_note = "波形仅显示前 %d 点（约 %.3g s）" % (cap, float(x[-1]))
+        else:
+            cap_note = "波形仅显示前 %d 点" % cap
+    else:
+        arr_view = arr
+        cap_note = ""
+    s = _series(x, arr_view, entry["title"], xlabel=xlabel, ylabel=ylabel)
     summary = [_fmt_stat_line(_stats(arr), "输出信号")]
+    if cap_note:
+        summary.append(cap_note)
     if note:
         summary.append(note)
+    if extra.get("window_n"):
+        summary.append("已对信号前 %d 点施加窗函数（两端按窗形衰减）" % extra["window_n"])
     return {"kind": "line", "series": [s], "summary": summary}
 
 
 def _fmt_multiline(entry, raw, extra):
     fs = extra.get("fs")
+    cap = _waveform_cap(extra.get("signal_type", "csv"))
     series = []
     note = ""
+    cap_note = ""
+
+    def axis(n):
+        if fs:
+            t = np.arange(n) / float(fs)
+        else:
+            t = np.arange(n, dtype=np.float64)
+        return t[:cap]
+
     if isinstance(raw, (tuple, list)) and len(raw) == 2:
         comps, rec = raw
         comps = np.asarray(comps)
         rec = np.asarray(rec)
         if comps.ndim == 2:
+            if comps.shape[1] > cap:
+                cap_note = "每条成分仅显示前 %d 点" % cap
             if entry["func"] == "ewt" and rec.ndim == 1:
                 bounds = np.asarray(rec).ravel()
                 if bounds.size:
                     note = "频带边界(Hz): " + ", ".join("%.1f" % v for v in bounds[:16])
             for i in range(min(comps.shape[0], 30)):
-                if fs:
-                    x = np.arange(len(comps[i])) / float(fs)
-                else:
-                    x = np.arange(len(comps[i]), dtype=np.float64)
-                series.append(_series(x, comps[i], "成分 %d" % (i + 1), xlabel="时间 (s)", ylabel="幅值"))
+                series.append(_series(axis(len(comps[i])), comps[i][:cap],
+                                      "成分 %d" % (i + 1), xlabel="时间 (s)", ylabel="幅值"))
             if rec.ndim == 1 and entry["func"] != "ewt":
-                if fs:
-                    x = np.arange(len(rec)) / float(fs)
-                else:
-                    x = np.arange(len(rec), dtype=np.float64)
-                series.append(_series(x, rec, "重建信号", xlabel="时间 (s)", ylabel="幅值"))
-        return {"kind": "line", "series": series, "summary": [note] if note else []}
+                series.append(_series(axis(len(rec)), rec[:cap],
+                                      "重建信号", xlabel="时间 (s)", ylabel="幅值"))
+        summary = [s for s in (note, cap_note) if s]
+        return {"kind": "line", "series": series, "summary": summary}
     arr = np.asarray(raw)
     if arr.ndim == 2:
+        if arr.shape[1] > cap:
+            cap_note = "每条成分仅显示前 %d 点" % cap
         for i in range(min(arr.shape[0], 30)):
-            if fs:
-                x = np.arange(arr.shape[1]) / float(fs)
-            else:
-                x = np.arange(arr.shape[1], dtype=np.float64)
-            series.append(_series(x, arr[i], "成分 %d" % (i + 1), xlabel="时间 (s)", ylabel="幅值"))
-    return {"kind": "line", "series": series, "summary": []}
+            series.append(_series(axis(arr.shape[1]), arr[i][:cap],
+                                  "成分 %d" % (i + 1), xlabel="时间 (s)", ylabel="幅值"))
+    return {"kind": "line", "series": series, "summary": [cap_note] if cap_note else []}
 
 
 def _fmt_image(entry, raw, extra):
@@ -561,6 +1526,15 @@ def _fmt_peaks(entry, raw, extra):
 
 def _fmt_table(entry, raw, extra):
     func = entry["func"]
+    if func == "extract_features":
+        d = dict(raw)
+        rows = [[str(k), float(v)] for k, v in d.items()]
+        return {
+            "kind": "table",
+            "columns": ["特征", "值"],
+            "rows": rows,
+            "summary": ["共 %d 维特征（时域12 + 频域9 + 包络谱4 + 样本熵1）" % len(rows)],
+        }
     if func == "read_meta":
         d = dict(raw)
         rows = [[str(k), str(v)] for k, v in d.items()]
@@ -612,7 +1586,12 @@ def _format_result(entry, raw, extra, x_in):
         if os.path.isfile(png_path):
             with open(png_path, "rb") as f:
                 png = "data:image/png;base64," + base64.b64encode(f.read()).decode("ascii")
-        plot = {"kind": "pipeline", "text": extra.get("stdout", ""), "png": png}
+        try:
+            charts = _pipeline_charts(extra["path"], extra.get("pipeline_params", {}))
+        except Exception:
+            charts = None
+        plot = {"kind": "pipeline", "text": extra.get("stdout", ""), "png": png,
+                "charts": charts}
     else:
         plot = {"kind": "text", "text": "（无输出）"}
 
@@ -644,6 +1623,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
         self.end_headers()
         self.wfile.write(data)
 
@@ -674,6 +1654,19 @@ class Handler(BaseHTTPRequestHandler):
                                                  for p in PRESETS]})
         if path == "/api/datasets":
             return self._send_json({"datasets": _list_datasets()})
+        if path == "/api/batch/files":
+            return self._send_json({"files": [
+                {"path": p, "label": l, "name": os.path.basename(p)}
+                for l, p in BATCH_FILES
+            ]})
+        if path == "/api/ai/status":
+            cfg = _ai_config()
+            return self._send_json({
+                "ok": True,
+                "configured": cfg["configured"],
+                "base_url": cfg["base_url"],
+                "model": cfg["model"],
+            })
         return self._send_json({"error": "not found"}, 404)
 
     def do_POST(self):
@@ -683,6 +1676,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_upload(body)
         if parsed.path == "/api/preview":
             return self._handle_preview(body)
+        if parsed.path == "/api/batch":
+            return self._handle_batch(body)
+        if parsed.path == "/api/psd":
+            return self._handle_psd(body)
+        if parsed.path == "/api/ai/analyze":
+            return self._handle_ai_analyze(body)
         if parsed.path == "/api/run":
             return self._handle_run(body)
         return self._send_json({"error": "not found"}, 404)
@@ -704,17 +1703,68 @@ class Handler(BaseHTTPRequestHandler):
             f.write(body)
         return self._send_json({"ok": True, "id": uid, "size": len(body)})
 
+    def _handle_batch(self, body):
+        try:
+            req = json.loads(body.decode("utf-8")) if body else {}
+            params = req.get("params") or {}
+            items = req.get("files")
+            if not items:
+                items = [{"path": p, "label": l} for l, p in BATCH_FILES]
+            if len(items) > 20:
+                return self._send_json({"ok": False, "error": "一次最多 20 个文件"}, 400)
+            return self._send_json(_batch_payload(items, params))
+        except Exception as e:
+            return self._send_json({"ok": False, "error": str(e)}, 500)
+
+    def _handle_psd(self, body):
+        try:
+            req = json.loads(body.decode("utf-8")) if body else {}
+            sig = req.get("signal") or {}
+            stype = sig.get("type")
+            if stype == "upload":
+                path = _resolve_upload(sig.get("id"))
+            elif stype == "csv" and sig.get("path"):
+                path = _resolve_dataset(sig.get("path"))
+            else:
+                raise ValueError("PSD 分析需要先在左侧选择本地 CSV 或上传文件")
+            return self._send_json(_psd_payload(path, req.get("params") or {}))
+        except Exception as e:
+            return self._send_json({"ok": False, "error": str(e)}, 500)
+
+    def _handle_ai_analyze(self, body):
+        try:
+            req = json.loads(body.decode("utf-8")) if body else {}
+            context = req.get("context")
+            if not isinstance(context, dict):
+                return self._send_json(
+                    {"ok": False, "error": "缺少结构化分析上下文"}, 400
+                )
+            style = _normalize_ai_style(req.get("style"))
+            text = _call_ai_analysis(context, req.get("question"), style)
+            cfg = _ai_config()
+            return self._send_json({
+                "ok": True,
+                "text": text,
+                "model": cfg["model"],
+                "style": style,
+            })
+        except ValueError as e:
+            return self._send_json({"ok": False, "error": str(e)}, 400)
+        except Exception as e:
+            return self._send_json({"ok": False, "error": str(e)}, 502)
+
     def _handle_preview(self, body):
         try:
             req = json.loads(body.decode("utf-8"))
             sig_cfg = req.get("signal") or {"type": "synthetic", "preset": "sine50"}
             x, fs, label = _materialize(sig_cfg)
+            x, preprocess = _preprocess_signal(x, sig_cfg)
             n = len(x)
             if sig_cfg.get("type") == "synthetic":
                 # 合成信号只显示开头一小段，避免周期太多糊成一坨
                 idx = np.arange(min(n, 400))
             else:
-                idx = _downsample_idx(n, 1500)
+                idx = np.arange(min(n, 5000))
             if fs:
                 t = np.arange(n) / float(fs)
             else:
@@ -724,6 +1774,7 @@ class Handler(BaseHTTPRequestHandler):
                 "label": label,
                 "n": n,
                 "fs": fs,
+                "preprocess": preprocess,
                 "preview_n": int(len(idx)),
                 "stats": _stats(x),
                 "t": _float_list(t[idx]),
@@ -755,6 +1806,15 @@ class Handler(BaseHTTPRequestHandler):
                 "n0": extra.get("n0"),
                 "fs": extra.get("fs"),
                 "elapsed_ms": round(elapsed * 1000, 1),
+                "preprocess": extra.get(
+                    "preprocess",
+                    "pipeline" if entry.get("input") == "csv_path" else "none"
+                ),
+                "preprocess_label": PREPROCESS_LABELS.get(
+                    extra.get("preprocess"),
+                    "算法内部流水线去趋势"
+                    if entry.get("input") == "csv_path" else "不处理"
+                ),
                 "plot": plot,
             }
             return self._send_json(resp)

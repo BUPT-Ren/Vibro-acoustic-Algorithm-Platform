@@ -16,5 +16,6 @@ webapp/outputs/
 # 临时与系统文件
 tmp/
 *.log
+.env
 .DS_Store
 Thumbs.db
