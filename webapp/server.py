@@ -82,7 +82,12 @@ from vibroacoustic.features import FEATURE_NAMES, extract_features  # noqa: E402
 from catalog import ALGORITHMS, GROUPS, BRIEFS, by_id  # noqa: E402
 
 CLASSIFIER_FEATURES = [name for name in FEATURE_NAMES if name != "mean"]
-MAX_BATCH_FILES = 60
+try:
+    MAX_BATCH_FILES = max(
+        1, int(os.environ.get("VIBRO_MAX_BATCH_FILES", "120"))
+    )
+except ValueError:
+    MAX_BATCH_FILES = 120
 
 
 AI_BASE_PROMPT = """你是一名有现场经验的声振信号分析工程师，正在和同事讨论刚跑出的结果。
