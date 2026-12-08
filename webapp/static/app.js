@@ -1955,22 +1955,72 @@ function batchLabelColor(label) {
 function makeBatchRmsPlot(data) {
   const items = data.plots.rms_series || [];
   const windowMs = data.rms_window_s ? data.rms_window_s * 1000 : 50;
-  const series = items.map((item) => ({
-    x: item.t,
-    y: item.rms,
-    name: item.path + " · " + item.label +
-      (data.burst_enabled
-        ? "（爆发 " + item.n_burst + "/" + (item.segment_count || item.t.length) + " 段）"
-        : ""),
-    xlabel: "时间（s）",
-    ylabel: "滑动 RMS（" + data.channel + "）",
-    color: batchLabelColor(item.label),
-    showPoints: item.t.length <= 80,
-  }));
+  const groups = new Map();
+  for (const item of items) {
+    if (!item.t || !item.rms || item.t.length < 2) continue;
+    if (!groups.has(item.label)) groups.set(item.label, []);
+    groups.get(item.label).push(item);
+  }
+  const progress = Array.from({ length: 201 }, (_, i) => i * 0.5);
+  const percentile = (values, p) => {
+    if (!values.length) return NaN;
+    const ordered = values.slice().sort((a, b) => a - b);
+    const index = (ordered.length - 1) * p;
+    const lo = Math.floor(index);
+    const hi = Math.ceil(index);
+    return ordered[lo] + (ordered[hi] - ordered[lo]) * (index - lo);
+  };
+  const series = [];
+  for (const [label, groupItems] of groups.entries()) {
+    const color = batchLabelColor(label);
+    const curves = groupItems.map((item) => {
+      const t0 = item.t[0];
+      const t1 = item.t[item.t.length - 1];
+      const span = Math.max(t1 - t0, 1e-12);
+      return progress.map((p) => {
+        const target = t0 + span * p / 100;
+        let index = 0;
+        while (index < item.t.length - 2 && item.t[index + 1] < target) index += 1;
+        const x0 = item.t[index], x1 = item.t[index + 1];
+        const y0 = item.rms[index], y1 = item.rms[index + 1];
+        const ratio = x1 === x0 ? 0 : (target - x0) / (x1 - x0);
+        return Math.max(y0 + (y1 - y0) * ratio, 1e-30);
+      });
+    });
+    const median = progress.map((_, i) => percentile(curves.map((row) => row[i]), 0.5));
+    const q25 = progress.map((_, i) => percentile(curves.map((row) => row[i]), 0.25));
+    const q75 = progress.map((_, i) => percentile(curves.map((row) => row[i]), 0.75));
+    series.push({
+      x: progress,
+      y: median,
+      name: label + " 中位数（n=" + groupItems.length + "）",
+      xlabel: "文件进度（%，0=开始，100=结束）",
+      ylabel: "滑动 RMS（" + data.channel + "）",
+      color: color,
+      width: 2.2,
+      showPoints: false,
+    });
+    for (const [values, suffix] of [[q25, "P25"], [q75, "P75"]]) {
+      series.push({
+        x: progress,
+        y: values,
+        name: label + " " + suffix,
+        xlabel: "文件进度（%，0=开始，100=结束）",
+        ylabel: "滑动 RMS（" + data.channel + "）",
+        color: color,
+        width: 1,
+        alpha: 0.55,
+        dash: [4, 3],
+        legend: false,
+        showPoints: false,
+      });
+    }
+  }
   return {
     series: series,
-    note: "RMS 使用约 " + windowMs.toFixed(0) +
-      " ms 重叠滑动窗计算；PSD 和爆发段仍按设定分段统计。",
+    note: "每条文件先按自身完整时长归一化到 0–100%。粗实线为组中位数，" +
+      "同色虚线为 P25/P75；RMS 使用约 " + windowMs.toFixed(0) +
+      " ms 重叠滑动窗计算，PSD 和爆发段仍按设定分段统计。",
     xLog: false,
   };
 }
@@ -2025,7 +2075,7 @@ function renderBatch(data) {
   }
   const chartCards = [
     {
-      title: "① 滑动 RMS 对比",
+      title: "① 滑动 RMS 分组统计",
       plot: makeBatchRmsPlot(data),
     },
     {
@@ -2877,13 +2927,17 @@ function renderLineChart(canvas) {
   filtered.forEach((s, i) => {
     const color = s.color || COLORS[i % COLORS.length];
     ctx.strokeStyle = color;
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = s.width || 1.5;
+    ctx.globalAlpha = s.alpha === undefined ? 1 : s.alpha;
+    ctx.setLineDash(s.dash || []);
     ctx.beginPath();
     for (let k = 0; k < s.x.length; k++) {
       const X = px(s.x[k]), Y = py(s.y[k]);
       if (k === 0) ctx.moveTo(X, Y); else ctx.lineTo(X, Y);
     }
     ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
     if (s.showPoints || s.x.length <= 2) {
       ctx.fillStyle = color;
       for (let k = 0; k < s.x.length; k++) {
@@ -2892,10 +2946,12 @@ function renderLineChart(canvas) {
         ctx.fill();
       }
     }
-    const chip = document.createElement("span");
-    chip.className = "chip";
-    chip.innerHTML = '<span class="swatch" style="background:' + color + '"></span>' + (s.name || ("序列 " + (i + 1)));
-    legend.appendChild(chip);
+    if (s.legend !== false) {
+      const chip = document.createElement("span");
+      chip.className = "chip";
+      chip.innerHTML = '<span class="swatch" style="background:' + color + '"></span>' + (s.name || ("序列 " + (i + 1)));
+      legend.appendChild(chip);
+    }
   });
   const visPeaks = (chart.peaks || []).filter((p) => p.x >= view.min && p.x <= view.max);
   if (visPeaks.length) {
