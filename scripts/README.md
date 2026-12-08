@@ -34,6 +34,9 @@ python -m scripts.analysis.analyze_liaocheng_external
 # 基于上一步结果生成 65 口径专用 PSD 对比
 python -m scripts.analysis.analyze_liaocheng_65_psd
 
+# 比较 100 口径好阀门中拧螺丝声与普通底噪
+python -m scripts.analysis.compare_100_good_screwdriver
+
 # 放散7 / CWRU 全接口验证
 python -m scripts.verification.verify_fangsan7
 python -m scripts.verification.verify_cwru_42
