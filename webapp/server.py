@@ -579,7 +579,7 @@ def _segmented_psd(x, fs, params):
     seg_n = max(256, int(seg_s * fs))
     if len(x) < seg_n:
         seg_n = len(x)
-    starts = list(range(0, len(x) - seg_n + 1, seg_n))[:120]
+    starts = list(range(0, len(x) - seg_n + 1, seg_n))
     if not starts:
         starts = [0]
     freqs = None
