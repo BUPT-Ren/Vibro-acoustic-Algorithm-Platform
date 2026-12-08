@@ -82,6 +82,7 @@ from vibroacoustic.features import FEATURE_NAMES, extract_features  # noqa: E402
 from catalog import ALGORITHMS, GROUPS, BRIEFS, by_id  # noqa: E402
 
 CLASSIFIER_FEATURES = [name for name in FEATURE_NAMES if name != "mean"]
+MAX_BATCH_FILES = 60
 
 
 AI_BASE_PROMPT = """你是一名有现场经验的声振信号分析工程师，正在和同事讨论刚跑出的结果。
@@ -1786,8 +1787,11 @@ class Handler(BaseHTTPRequestHandler):
             items = req.get("files")
             if not items:
                 items = [{"path": p, "label": l} for l, p in BATCH_FILES]
-            if len(items) > 20:
-                return self._send_json({"ok": False, "error": "一次最多 20 个文件"}, 400)
+            if len(items) > MAX_BATCH_FILES:
+                return self._send_json({
+                    "ok": False,
+                    "error": "一次最多 %d 个文件" % MAX_BATCH_FILES,
+                }, 400)
             return self._send_json(_batch_payload(items, params))
         except Exception as e:
             return self._send_json({"ok": False, "error": str(e)}, 500)
