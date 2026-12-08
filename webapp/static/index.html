@@ -54,8 +54,10 @@
       </div>
 
       <div class="tab-body hidden" id="tab-dataset">
+        <label>数据源</label>
+        <select id="datasetSource"></select>
         <label>搜索</label>
-        <input type="text" id="datasetSearch" placeholder="如：放散7 / 稳压">
+        <input type="text" id="datasetSearch" placeholder="如：聊城东阀测试 / 编号1 / 1.csv">
         <label>数据文件</label>
         <select id="datasetSelect" size="9"></select>
         <div class="grid2">
@@ -369,7 +371,10 @@
         <div id="batchFiles" class="batch-files"></div>
         <div class="batch-add">
           <label>从本地数据添加 CSV</label>
-          <input type="text" id="batchSearch" placeholder="搜索文件路径，如 山东燃气管网">
+          <label>数据源</label>
+          <select id="batchSource"></select>
+          <label>搜索</label>
+          <input type="text" id="batchSearch" placeholder="搜索数据源内文件路径">
           <div class="batch-picker-toolbar">
             <span id="batchDatasetCount">尚未勾选文件</span>
             <div class="batch-picker-actions">
@@ -569,6 +574,6 @@
     </section>
   </main>
 
-  <script src="static/app.js?v=58"></script>
+  <script src="static/app.js?v=59"></script>
 </body>
 </html>

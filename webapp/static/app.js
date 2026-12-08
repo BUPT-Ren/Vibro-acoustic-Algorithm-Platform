@@ -109,7 +109,9 @@ async function init() {
     $("#connStatus").className = "pill pill-ok";
     if (!isFileProtocol()) $("#offlineBanner").classList.add("hidden");
     populatePresets();
+    populateDatasetSources();
     populateDatasets("");
+    enhanceNativeSelect($("#datasetSource"));
     populateAlgos();
     bindEvents();
     initPreprocess();
@@ -164,16 +166,56 @@ function selectPreset(id, silent) {
   if (!silent) refreshPreview();
 }
 
+function datasetDisplayPath(dataset) {
+  return dataset.display_path || dataset.path || "";
+}
+
+function populateDatasetSources() {
+  const sel = $("#datasetSource");
+  if (!sel) return;
+  const previous = sel.value;
+  const counts = new Map();
+  for (const dataset of state.datasets) {
+    const id = dataset.source || "local";
+    const item = counts.get(id) || {
+      id: id,
+      name: dataset.source_name || "项目数据",
+      count: 0,
+    };
+    item.count += 1;
+    counts.set(id, item);
+  }
+  sel.innerHTML = "";
+  const all = document.createElement("option");
+  all.value = "";
+  all.textContent = "全部数据源（" + state.datasets.length + "）";
+  sel.appendChild(all);
+  for (const source of counts.values()) {
+    const opt = document.createElement("option");
+    opt.value = source.id;
+    opt.textContent = source.name + "（" + source.count + "）";
+    sel.appendChild(opt);
+  }
+  if (previous && Array.from(sel.options).some((opt) => opt.value === previous)) {
+    sel.value = previous;
+  }
+}
+
 function populateDatasets(filter) {
   const sel = $("#datasetSelect");
   sel.innerHTML = "";
   const kw = (filter || "").toLowerCase();
-  const list = state.datasets.filter((d) => !kw || d.path.toLowerCase().includes(kw));
+  const source = $("#datasetSource") ? $("#datasetSource").value : "";
+  const list = state.datasets.filter((d) => {
+    if (source && d.source !== source) return false;
+    if (!kw) return true;
+    return datasetDisplayPath(d).toLowerCase().includes(kw);
+  });
   for (const d of list) {
     const opt = document.createElement("option");
     opt.value = d.path;
-    opt.textContent = d.path;
-    opt.title = d.path + " · " + d.size + " bytes";
+    opt.textContent = datasetDisplayPath(d);
+    opt.title = datasetDisplayPath(d) + " · " + d.size + " bytes";
     sel.appendChild(opt);
   }
   if (!list.length) {
@@ -527,6 +569,9 @@ function bindEvents() {
   $("#datasetSearch").addEventListener("input", () => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => populateDatasets($("#datasetSearch").value), 180);
+  });
+  $("#datasetSource").addEventListener("change", () => {
+    populateDatasets($("#datasetSearch").value);
   });
 
   $("#fileInput").addEventListener("change", () => handleFile($("#fileInput").files[0]));
@@ -949,6 +994,7 @@ async function initBatch() {
     state.batchItems = (batch.files || []).map((f) => ({
       path: f.path, name: f.path, label: f.label, checked: true,
     }));
+    populateBatchSources();
     renderBatchFiles();
     renderBatchDatasets("");
     document.querySelectorAll("#batchCard select:not(.bf-label-select)")
@@ -956,6 +1002,9 @@ async function initBatch() {
     $("#batchRunBtn").addEventListener("click", runBatch);
     $("#batchExportBtn").addEventListener("click", exportBatchCsv);
     $("#batchSearch").addEventListener("input", () => renderBatchDatasets($("#batchSearch").value));
+    $("#batchSource").addEventListener("change", () => {
+      renderBatchDatasets($("#batchSearch").value);
+    });
     $("#batchAddBtn").addEventListener("click", addBatchFiles);
     $("#batchSelectAllBtn").addEventListener("click", selectAllVisibleBatchFiles);
     $("#batchClearSelBtn").addEventListener("click", clearBatchSelection);
@@ -1658,21 +1707,50 @@ function inferBatchLabel(path) {
   return "未标注";
 }
 
+function populateBatchSources() {
+  const sel = $("#batchSource");
+  if (!sel) return;
+  const counts = new Map();
+  for (const dataset of state.batchDatasets) {
+    const id = dataset.source || "local";
+    const item = counts.get(id) || {
+      id: id,
+      name: dataset.source_name || "项目数据",
+      count: 0,
+    };
+    item.count += 1;
+    counts.set(id, item);
+  }
+  sel.innerHTML = "";
+  const all = document.createElement("option");
+  all.value = "";
+  all.textContent = "全部数据源（" + state.batchDatasets.length + "）";
+  sel.appendChild(all);
+  for (const source of counts.values()) {
+    const opt = document.createElement("option");
+    opt.value = source.id;
+    opt.textContent = source.name + "（" + source.count + "）";
+    sel.appendChild(opt);
+  }
+}
+
 function renderBatchDatasets(filter) {
   const box = $("#batchDataset");
   box.innerHTML = "";
   const kw = (filter || "").toLowerCase();
+  const source = $("#batchSource") ? $("#batchSource").value : "";
   const used = new Set(state.batchItems.map((x) => x.path));
-  const list = state.batchDatasets.filter(
-    (d) => !used.has(d.path) && (!kw || d.path.toLowerCase().includes(kw))
-  );
+  const list = state.batchDatasets.filter((d) => {
+    if (used.has(d.path) || (source && d.source !== source)) return false;
+    return !kw || datasetDisplayPath(d).toLowerCase().includes(kw);
+  });
   state.batchVisiblePaths = list.map((d) => d.path);
   for (const d of list) {
     const row = document.createElement("div");
     row.className = "batch-picker-row";
     row.dataset.path = d.path;
     row.classList.toggle("is-picked", state.batchPicked.has(d.path));
-    row.title = d.path;
+    row.title = datasetDisplayPath(d);
     const cb = document.createElement("input");
     cb.type = "checkbox";
     cb.checked = state.batchPicked.has(d.path);
@@ -1689,7 +1767,7 @@ function renderBatchDatasets(filter) {
     });
     const name = document.createElement("span");
     name.className = "batch-picker-name";
-    name.textContent = d.path;
+    name.textContent = datasetDisplayPath(d);
     const size = document.createElement("span");
     size.className = "batch-picker-size";
     size.textContent = formatBytes(d.size);
@@ -1750,11 +1828,14 @@ function addBatchFiles() {
   const existing = new Set(state.batchItems.map((item) => item.path));
   const toAdd = selected.filter((path) => !existing.has(path));
   const labelChoice = $("#batchAddLabel").value;
+  const datasetByPath = new Map(state.batchDatasets.map((d) => [d.path, d]));
   for (const path of toAdd) {
+    const dataset = datasetByPath.get(path);
+    const displayPath = dataset ? datasetDisplayPath(dataset) : path;
     state.batchItems.push({
       path: path,
-      name: path,
-      label: labelChoice === "auto" ? inferBatchLabel(path) : labelChoice,
+      name: displayPath,
+      label: labelChoice === "auto" ? inferBatchLabel(displayPath) : labelChoice,
       checked: true,
     });
   }

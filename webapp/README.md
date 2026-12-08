@@ -27,7 +27,7 @@ python webapp/server.py 9000
 
 - `GET /api/catalog` 算法目录（分组、参数、结果类型）
 - `GET /api/presets` 合成信号预设
-- `GET /api/datasets` 本地 `数据/` 目录里的数据文件列表（批量对比界面只展示 CSV）
+- `GET /api/datasets` 已登记数据源中的 CSV/TXT 文件列表（批量对比界面只展示 CSV）
 - `POST /api/upload` 上传 CSV（原始字节流）
 - `POST /api/preview` 物化信号并返回降采样波形
 - `POST /api/run` 执行算法，返回 JSON（摘要 + 可绘制数据）
@@ -57,9 +57,36 @@ python webapp/server.py 9000
 
 `数据/`、`results/` 和 `webapp/uploads/` 均不进入 Git。
 
+### 外接硬盘数据源
+
+外接硬盘中的数据可以直接读取，不会复制到项目目录。复制配置模板：
+
+```powershell
+Copy-Item webapp\data_sources.example.json webapp\data_sources.local.json
+```
+
+在 `webapp/data_sources.local.json` 中登记数据源：
+
+```json
+{
+  "sources": [
+    {
+      "id": "field-disk",
+      "name": "聊城东阀测试",
+      "path": "E:\\聊城东阀测试"
+    }
+  ]
+}
+```
+
+重启 `python webapp/server.py` 后，“本地数据”和“批量对比”区域会出现“数据源”
+下拉框。页面只展示该目录下的相对路径，后端会校验最终路径必须位于登记目录内，
+并仅允许 CSV/TXT。`data_sources.local.json` 已加入 `.gitignore`，不会提交；
+也可以通过环境变量 `VIBRO_DATA_SOURCES_FILE` 指定其他配置文件。
+
 ## 批量对比
 
-Web 页面“⑤ 批量对比”默认载入放散7 的 8 个标注文件，也可以按路径搜索并从本地 `数据/` 目录勾选任意 CSV。文件选择使用逐行复选框，普通单击即可连续多选，不依赖 Ctrl/Shift。添加后可逐项修改标签或移除，只运行勾选的文件，一次最多分析 20 个文件。功率谱支持 Welch、周期图、多窗谱和 Burg AR，并可按标签叠加对比；另一张图固定对比包络谱。批量运行后输出：
+Web 页面“⑤ 批量对比”默认载入放散7 的 8 个标注文件，也可以按数据源和路径搜索，从项目数据或已登记的外接目录勾选任意 CSV。文件选择使用逐行复选框，普通单击即可连续多选，不依赖 Ctrl/Shift。添加后可逐项修改标签或移除，只运行勾选的文件，一次最多分析 20 个文件。功率谱支持 Welch、周期图、多窗谱和 Burg AR，并可按标签叠加对比；另一张图固定对比包络谱。批量运行后输出：
 
 标签可选“正常 / 泄漏 / 底噪 / 敲击 / 未标注”；`实验室/安静` 路径会自动标为底噪，`实验室/敲击` 会自动标为敲击。
 

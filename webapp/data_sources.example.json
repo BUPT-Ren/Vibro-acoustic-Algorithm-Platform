@@ -1,0 +1,9 @@
+{
+  "sources": [
+    {
+      "id": "field-disk",
+      "name": "外接数据盘",
+      "path": "E:\\path\\to\\vibroacoustic-data"
+    }
+  ]
+}

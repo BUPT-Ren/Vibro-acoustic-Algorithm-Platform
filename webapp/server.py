@@ -69,6 +69,10 @@ DATA_ROOT = os.path.join(REPO_ROOT, "数据")
 WEBAPP_ROOT = HERE
 UPLOAD_DIR = os.path.join(WEBAPP_ROOT, "uploads")
 OUTPUT_DIR = os.path.join(WEBAPP_ROOT, "outputs")
+DATA_SOURCE_CONFIG = os.environ.get(
+    "VIBRO_DATA_SOURCES_FILE",
+    os.path.join(WEBAPP_ROOT, "data_sources.local.json"),
+)
 for _d in (UPLOAD_DIR, OUTPUT_DIR):
     os.makedirs(_d, exist_ok=True)
 
@@ -282,15 +286,86 @@ BATCH_COLUMNS = [
 # --------------------------------------------------------------------------- #
 # 工具函数
 # --------------------------------------------------------------------------- #
+def _load_data_sources():
+    """读取本地外接数据源配置，只接受显式登记的目录。"""
+    sources = [{"id": "local", "name": "项目数据", "path": DATA_ROOT}]
+    if not os.path.isfile(DATA_SOURCE_CONFIG):
+        return sources
+    with open(DATA_SOURCE_CONFIG, "r", encoding="utf-8") as fh:
+        payload = json.load(fh)
+    configured = payload.get("sources", []) if isinstance(payload, dict) else []
+    seen = {"local"}
+    for item in configured:
+        if not isinstance(item, dict):
+            continue
+        source_id = str(item.get("id") or "").strip()
+        name = str(item.get("name") or source_id).strip()
+        path = os.path.expandvars(os.path.expanduser(str(item.get("path") or "").strip()))
+        if (not source_id or source_id in seen or not name or not path
+                or not all(ch.isalnum() or ch in "_-" for ch in source_id)):
+            continue
+        seen.add(source_id)
+        sources.append({
+            "id": source_id,
+            "name": name,
+            "path": os.path.abspath(path),
+        })
+    return sources
+
+
+DATA_SOURCES = _load_data_sources()
+DATA_SOURCE_BY_ID = {source["id"]: source for source in DATA_SOURCES}
+
+
+def _parse_dataset_ref(path):
+    """解析数据引用；外部数据源使用 @source_id/相对路径。"""
+    raw = str(path or "").replace("\\", "/").strip()
+    source_id = "local"
+    rel = raw
+    if raw.startswith("@"):
+        body = raw[1:]
+        if "/" not in body:
+            raise ValueError("非法的数据源引用: %s" % path)
+        source_id, rel = body.split("/", 1)
+    rel = rel.lstrip("/")
+    if not rel:
+        raise ValueError("数据路径为空")
+    return source_id, rel
+
+
+def _dataset_ref(source_id, rel):
+    """生成前端使用的稳定数据引用，同时保留项目数据的旧路径格式。"""
+    rel = str(rel or "").replace("\\", "/").lstrip("/")
+    return rel if source_id == "local" else "@%s/%s" % (source_id, rel)
+
+
+def _dataset_display_path(path):
+    """返回不暴露服务器绝对路径的可读数据名。"""
+    source_id, rel = _parse_dataset_ref(path)
+    source = DATA_SOURCE_BY_ID.get(source_id)
+    if source is None:
+        raise ValueError("数据源不存在: %s" % source_id)
+    return rel if source_id == "local" else "%s / %s" % (source["name"], rel)
+
+
 def _resolve_dataset(path):
-    """把前端传来的相对路径解析到数据目录内的绝对路径，并做越界校验。"""
-    rel = (path or "").replace("\\", "/").lstrip("/")
-    abs_path = os.path.realpath(os.path.join(DATA_ROOT, rel))
-    root = os.path.realpath(DATA_ROOT)
-    if not (abs_path == root or abs_path.startswith(root + os.sep)):
+    """把数据引用解析到已登记目录内的绝对路径，并做越界校验。"""
+    source_id, rel = _parse_dataset_ref(path)
+    source = DATA_SOURCE_BY_ID.get(source_id)
+    if source is None:
+        raise ValueError("数据源不存在: %s" % source_id)
+    root = os.path.realpath(source["path"])
+    abs_path = os.path.realpath(os.path.join(root, rel))
+    try:
+        inside = os.path.commonpath([root, abs_path]) == root
+    except ValueError:
+        inside = False
+    if not inside or abs_path == root:
         raise ValueError("非法的数据路径: %s" % path)
     if not os.path.isfile(abs_path):
         raise ValueError("文件不存在: %s" % rel)
+    if not abs_path.lower().endswith((".csv", ".txt")):
+        raise ValueError("仅支持 CSV/TXT 数据文件: %s" % rel)
     return abs_path
 
 
@@ -703,9 +778,10 @@ def _batch_payload(file_items, params):
         if not rel:
             continue
         full = _resolve_dataset(rel)
+        display_path = _dataset_display_path(rel)
         label = item.get("label", "未标注")
         row, curves, rms_item, item_settings = _batch_metrics(
-            full, label, rel, params
+            full, label, display_path, params
         )
         rows.append(row)
         curve_items.append({"label": label, "curves": curves})
@@ -1128,7 +1204,7 @@ def _materialize(sig_cfg):
     if stype in ("csv", "upload"):
         if stype == "csv":
             path = _resolve_dataset(sig_cfg.get("path"))
-            label = os.path.relpath(path, DATA_ROOT)
+            label = _dataset_display_path(sig_cfg.get("path"))
         else:
             path = _resolve_upload(sig_cfg.get("id"))
             label = "上传文件·" + os.path.basename(path)
@@ -1835,16 +1911,31 @@ class Handler(BaseHTTPRequestHandler):
 
 def _list_datasets():
     out = []
-    if not os.path.isdir(DATA_ROOT):
-        return out
-    for root, _dirs, files in os.walk(DATA_ROOT):
-        for f in files:
-            if f.lower().endswith((".csv", ".txt")):
+    for source in DATA_SOURCES:
+        source_root = source["path"]
+        if not os.path.isdir(source_root):
+            continue
+        for root, dirs, files in os.walk(source_root):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            for f in files:
+                if not f.lower().endswith((".csv", ".txt")):
+                    continue
                 full = os.path.join(root, f)
-                rel = os.path.relpath(full, DATA_ROOT).replace("\\", "/")
-                out.append({"path": rel, "name": f, "size": os.path.getsize(full)})
-    out.sort(key=lambda d: d["path"])
-    return out[:500]
+                rel = os.path.relpath(full, source_root).replace("\\", "/")
+                display = rel if source["id"] == "local" else "%s / %s" % (
+                    source["name"], rel
+                )
+                out.append({
+                    "path": _dataset_ref(source["id"], rel),
+                    "name": f,
+                    "relative_path": rel,
+                    "display_path": display,
+                    "source": source["id"],
+                    "source_name": source["name"],
+                    "size": os.path.getsize(full),
+                })
+    out.sort(key=lambda d: (d["source"] != "local", d["source_name"], d["relative_path"]))
+    return out[:5000]
 
 
 def main():

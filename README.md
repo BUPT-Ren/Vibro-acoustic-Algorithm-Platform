@@ -6,6 +6,7 @@
 
 - `vibroacoustic` Python 包：当前 Web 算法目录收录 43 个入口、9 个分组，核心依赖仅 numpy / scipy。
 - Web 工作台：合成信号、本地 CSV、上传文件、算法参数、交互图表、运行历史和结果导出。
+- 外接数据源：可直接读取已登记硬盘目录中的 CSV/TXT，不复制原始数据。
 - PSD 分析：Welch、周期图、多窗谱、Burg AR，支持 AIN1/AIN2、分段聚合和爆发段。
 - 批量对比：任意本地 CSV、按标签分组、分段 RMS、PSD 对比、特征表和 CSV 导出。
 - AI 结果解读：支持简洁解读、技术评审、异常排查三种风格。
@@ -38,6 +39,10 @@ python webapp\server.py 9000
 ```
 
 Web 后端只使用 Python 标准库 `http.server`，不需要额外安装 Flask/FastAPI。
+
+如需直接浏览外接硬盘中的数据，复制 `webapp/data_sources.example.json` 为
+`webapp/data_sources.local.json`，填写数据源名称和目录。该本地配置不会进入 Git；
+重启后端后即可在“数据源”下拉框中选择。
 
 ## AI 结果解读配置
 
