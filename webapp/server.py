@@ -544,6 +544,31 @@ def _estimate_segment_snr(rms):
     return float(20.0 * np.log10(signal / noise)), noise, signal
 
 
+def _sliding_rms(x, fs, window_s=0.05, hop_s=0.01, max_points=600):
+    """计算重叠滑动窗 RMS；仅用于时间曲线显示。"""
+    x = np.asarray(x, dtype=np.float64).ravel()
+    if len(x) == 0:
+        return np.asarray([], dtype=np.float64), np.asarray([], dtype=np.float64), window_s, hop_s
+    window_n = max(16, int(float(window_s) * fs))
+    window_n = min(window_n, len(x))
+    hop_n = max(1, int(float(hop_s) * fs))
+    last_start = max(0, len(x) - window_n)
+    starts = np.arange(0, last_start + 1, hop_n, dtype=np.int64)
+    if len(starts) > max_points:
+        hop_n = max(hop_n, int(np.ceil(last_start / float(max_points - 1))))
+        starts = np.arange(0, last_start + 1, hop_n, dtype=np.int64)
+    if starts[-1] != last_start:
+        starts = np.append(starts, last_start)
+    squared = np.concatenate((
+        np.asarray([0.0], dtype=np.float64),
+        np.cumsum(x * x, dtype=np.float64),
+    ))
+    sums = squared[starts + window_n] - squared[starts]
+    values = np.sqrt(np.maximum(sums / float(window_n), 0.0))
+    times = (starts + 0.5 * window_n) / float(fs)
+    return times, values, window_n / float(fs), hop_n / float(fs)
+
+
 def _segmented_psd(x, fs, params):
     """返回统一频率轴、逐段 PSD 矩阵、RMS 与段中心时间。"""
     method = params.get("psd_method") or "welch"
@@ -614,6 +639,7 @@ def _batch_metrics(path, label, rel, params):
     b0, b1, b2, b3 = _band_ratios(f, p)
     snr_db, snr_noise_rms, snr_signal_rms = _estimate_segment_snr(rms)
     xd = vibroacoustic.detrend_demean(x)
+    rms_t, rms_smooth, rms_window_s, rms_hop_s = _sliding_rms(xd, fs)
     feats = extract_features(xd, fs)
     row = {
         "file": rel, "label": label,
@@ -643,8 +669,13 @@ def _batch_metrics(path, label, rel, params):
     rms_item = {
         "path": rel,
         "label": label,
-        "t": [float(v) for v in times],
-        "rms": [float(v) for v in rms],
+        "t": [float(v) for v in rms_t],
+        "rms": [float(v) for v in rms_smooth],
+        "window_s": rms_window_s,
+        "hop_s": rms_hop_s,
+        "segment_count": int(len(rms)),
+        "segment_t": [float(v) for v in times],
+        "segment_rms": [float(v) for v in rms],
         "n_burst": int(len(burst_used)) if burst_used is not None else 0,
         "burst_rule": burst_rule,
     }
@@ -654,6 +685,8 @@ def _batch_metrics(path, label, rel, params):
         "aggregate": aggregate,
         "rule": burst_rule,
         "threshold": threshold,
+        "rms_window_s": rms_window_s,
+        "rms_hop_s": rms_hop_s,
     }
 
 
@@ -861,6 +894,8 @@ def _batch_payload(file_items, params):
         "segment_s": float(params.get("segment_s") or 1.0),
         "aggregate": aggregate,
         "aggregate_label": aggregate_label,
+        "rms_window_s": settings.get("rms_window_s") if settings else None,
+        "rms_hop_s": settings.get("rms_hop_s") if settings else None,
         "burst_enabled": burst_enabled,
         "burst_strategy": params.get("burst_strategy") or "none",
         "burst_top_k": int(params.get("burst_top_k") or 3),

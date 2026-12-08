@@ -25,7 +25,7 @@
     <div class="guide-body">
       <p>基本流程：左侧选择信号（合成 / 本地数据 / 上传文件）→ 选择算法 → 调整参数 → 运行 → 查看结果。</p>
       <p>曲线图：滚轮缩放横轴，Shift+滚轮缩放纵轴，拖动平移，双击复位，鼠标悬停可读取坐标值。</p>
-      <p>本地数据/上传文件支持“PSD 分析”；批量对比固定使用第一传感器 AIN1，可选择 PSD 算法、分段与聚合方式，并查看分段 RMS 和爆发段谱。</p>
+      <p>本地数据/上传文件支持“PSD 分析”；批量对比固定使用第一传感器 AIN1，可选择 PSD 算法、分段与聚合方式，并查看滑动 RMS 和爆发段谱。</p>
       <p>本地数据或上传文件时会出现“批量对比”；默认载入放散7 标注文件，也可搜索并多选任意本地 CSV、逐项修改标签。</p>
       <p>每次运行会进入“运行历史”，可一键回放；参数可保存成方案；结果可导出 PNG / CSV / JSON。</p>
     </div>
@@ -364,7 +364,7 @@
           <h2>⑤ 批量对比</h2>
           <button id="batchRunBtn" class="run-btn">运行批量对比</button>
         </div>
-        <p class="algo-desc">默认载入放散7 标注文件，也可搜索并多选任意本地 CSV。可调通道、分段、聚合方式和爆发段筛选，结果包含分段 RMS、按标签叠加的 PSD、爆发段 PSD 和包络谱。仅当恰好有两种标签时启用二分类演示。</p>
+        <p class="algo-desc">默认载入放散7 标注文件，也可搜索并多选任意本地 CSV。可调通道、分段、聚合方式和爆发段筛选，结果包含重叠滑动 RMS、按标签叠加的 PSD、爆发段 PSD 和包络谱。RMS 平滑窗与 PSD 分析分段相互独立。</p>
         <div class="batch-file-summary">
           <span id="batchFileSummary">正在载入文件…</span>
         </div>
@@ -575,6 +575,6 @@
     </section>
   </main>
 
-  <script src="static/app.js?v=59"></script>
+  <script src="static/app.js?v=60"></script>
 </body>
 </html>

@@ -1492,7 +1492,7 @@ function buildAiContext(source) {
           t: sampled.x,
           rms: sampled.y,
           sampled_points: sampled.points,
-          sample_note: "按区间最大值/最小值保留峰谷，t/rms 顺序对应",
+          sample_note: "重叠滑动 RMS，按区间最大值/最小值保留峰谷，t/rms 顺序对应",
           burst_segments: item.n_burst,
         };
       }),
@@ -1954,19 +1954,23 @@ function batchLabelColor(label) {
 
 function makeBatchRmsPlot(data) {
   const items = data.plots.rms_series || [];
+  const windowMs = data.rms_window_s ? data.rms_window_s * 1000 : 50;
   const series = items.map((item) => ({
     x: item.t,
     y: item.rms,
     name: item.path + " · " + item.label +
-      (data.burst_enabled ? "（爆发 " + item.n_burst + "/" + item.t.length + " 段）" : ""),
+      (data.burst_enabled
+        ? "（爆发 " + item.n_burst + "/" + (item.segment_count || item.t.length) + " 段）"
+        : ""),
     xlabel: "时间（s）",
-    ylabel: "分段 RMS（" + data.channel + "）",
+    ylabel: "滑动 RMS（" + data.channel + "）",
     color: batchLabelColor(item.label),
-    showPoints: true,
+    showPoints: item.t.length <= 80,
   }));
   return {
     series: series,
-    note: "每个点代表一个分析段，横轴为段中心时间；颜色按标签区分，纵轴为对数。",
+    note: "RMS 使用约 " + windowMs.toFixed(0) +
+      " ms 重叠滑动窗计算；PSD 和爆发段仍按设定分段统计。",
     xLog: false,
   };
 }
@@ -2013,7 +2017,7 @@ function renderBatch(data) {
       batchBurstSuffix(data)
     : "当前只有一个标签；至少设置两种标签后，两条曲线才会出现在同一坐标系中。";
   const segmentCounts = (data.plots.rms_series || []).map(
-    (item) => (item.t || []).length
+    (item) => item.segment_count || (item.segment_t || []).length
   );
   if (segmentCounts.length && Math.max.apply(null, segmentCounts) <= 1) {
     $("#batchCompareNote").textContent +=
@@ -2021,7 +2025,7 @@ function renderBatch(data) {
   }
   const chartCards = [
     {
-      title: "① 分段 RMS 对比",
+      title: "① 滑动 RMS 对比",
       plot: makeBatchRmsPlot(data),
     },
     {
