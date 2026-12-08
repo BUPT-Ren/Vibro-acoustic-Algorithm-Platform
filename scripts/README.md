@@ -28,6 +28,9 @@ python -m scripts.analysis.extract_dataset_features --max-rows 200000
 # 真实数据完整流水线
 python -m scripts.analysis.run_real_pipeline "数据/old_files/放散7/稳压-3KPA.csv"
 
+# 聊城外接盘全量逐文件批量分析（数据留在原盘）
+python -m scripts.analysis.analyze_liaocheng_external
+
 # 放散7 / CWRU 全接口验证
 python -m scripts.verification.verify_fangsan7
 python -m scripts.verification.verify_cwru_42
