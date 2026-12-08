@@ -31,6 +31,9 @@ python -m scripts.analysis.run_real_pipeline "数据/old_files/放散7/稳压-3K
 # 聊城外接盘全量逐文件批量分析（数据留在原盘）
 python -m scripts.analysis.analyze_liaocheng_external
 
+# 基于上一步结果生成 65 口径专用 PSD 对比
+python -m scripts.analysis.analyze_liaocheng_65_psd
+
 # 放散7 / CWRU 全接口验证
 python -m scripts.verification.verify_fangsan7
 python -m scripts.verification.verify_cwru_42
