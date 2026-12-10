@@ -569,6 +569,32 @@ def _sliding_rms(x, fs, window_s=0.05, hop_s=0.01, max_points=600):
     return times, values, window_n / float(fs), hop_n / float(fs)
 
 
+def _normalize_cepstrum(cep, fs, min_q_ms=0.2, max_q_ms=50.0):
+    """截取倒频率分析区间，并按文件中位数归一化。"""
+    cep = np.abs(np.asarray(cep, dtype=np.float64))
+    q_ms = np.arange(len(cep), dtype=np.float64) / float(fs) * 1000.0
+    mask = (q_ms >= float(min_q_ms)) & (q_ms <= float(max_q_ms))
+    q_use = q_ms[mask]
+    y_use = cep[mask]
+    if len(y_use) < 16:
+        raise ValueError("倒谱有效区间过短")
+    scale = float(np.median(y_use))
+    y_use = y_use / max(scale, 1e-30)
+    return q_use, y_use
+
+
+def _cepstrum_trace(x, fs):
+    """计算去趋势信号的直接实倒谱。"""
+    return _normalize_cepstrum(vibroacoustic.real_cepstrum(x), fs)
+
+
+def _envelope_cepstrum_trace(envelope_spectrum, fs):
+    """从 Hilbert 包络谱计算包络倒谱。"""
+    log_spec = np.log(np.maximum(np.asarray(envelope_spectrum, dtype=np.float64), 1e-30))
+    cep = np.fft.irfft(log_spec)
+    return _normalize_cepstrum(cep, fs)
+
+
 def _segmented_psd(x, fs, params):
     """返回统一频率轴、逐段 PSD 矩阵、RMS 与段中心时间。"""
     method = params.get("psd_method") or "welch"
@@ -640,6 +666,7 @@ def _batch_metrics(path, label, rel, params):
     snr_db, snr_noise_rms, snr_signal_rms = _estimate_segment_snr(rms)
     xd = vibroacoustic.detrend_demean(x)
     rms_t, rms_smooth, rms_window_s, rms_hop_s = _sliding_rms(xd, fs)
+    cep_f, cep = _cepstrum_trace(xd, fs)
     feats = extract_features(xd, fs)
     row = {
         "file": rel, "label": label,
@@ -653,11 +680,16 @@ def _batch_metrics(path, label, rel, params):
     for k in FEATURE_NAMES:
         row[k] = float(feats[k])
     fe, es = vibroacoustic.envelope_spectrum(xd, fs)
+    env_cep_f, env_cep = _envelope_cepstrum_trace(es, fs)
     curves = {
         "psd_f": np.asarray(f, dtype=np.float64),
         "psd": p,
         "env_f": np.asarray(fe, dtype=np.float64),
         "env": np.maximum(np.asarray(es, dtype=np.float64), 1e-30),
+        "cep_f": cep_f,
+        "cep": cep,
+        "env_cep_f": env_cep_f,
+        "env_cep": env_cep,
     }
     burst_used, threshold, burst_rule = _burst_segment_indices(rms, params)
     if burst_used is not None:
@@ -716,7 +748,8 @@ def _average_group_spectra(items, kind, psd_label="Welch"):
     if not curves or global_fmax <= 1.0:
         return {"series": [], "note": "没有可用于谱对比的数据。"}
 
-    grid = np.geomspace(1.0, global_fmax, 720)
+    grid_min = max(1e-6, min(item[1][0] for item in curves))
+    grid = np.geomspace(grid_min, global_fmax, 720)
     labels = sorted(set(item[0] for item in curves), key=_label_order)
     series = []
     for label in labels:
@@ -728,10 +761,16 @@ def _average_group_spectra(items, kind, psd_label="Welch"):
         if not arrays:
             continue
         stack = np.vstack(arrays)
-        count = np.sum(np.isfinite(stack), axis=0)
-        total = np.sum(np.where(np.isfinite(stack), stack, 0.0), axis=0)
-        avg = np.divide(total, count, out=np.full(len(grid), np.nan),
-                        where=count > 0)
+        if kind in ("cep", "env_cep"):
+            avg = np.full(len(grid), np.nan, dtype=np.float64)
+            valid_columns = np.sum(np.isfinite(stack), axis=0) > 0
+            if np.any(valid_columns):
+                avg[valid_columns] = np.nanmedian(stack[:, valid_columns], axis=0)
+        else:
+            count = np.sum(np.isfinite(stack), axis=0)
+            total = np.sum(np.where(np.isfinite(stack), stack, 0.0), axis=0)
+            avg = np.divide(total, count, out=np.full(len(grid), np.nan),
+                            where=count > 0)
         valid = np.isfinite(avg)
         if not np.any(valid):
             continue
@@ -739,12 +778,22 @@ def _average_group_spectra(items, kind, psd_label="Welch"):
             "name": label,
             "x": [float(v) for v in grid[valid]],
             "y": [float(v) for v in np.maximum(avg[valid], 1e-30)],
-            "xlabel": "频率（Hz，对数坐标）",
-            "ylabel": ((psd_label + " PSD（信号单位²/Hz）") if kind in ("psd", "burst")
-                       else "包络谱（每文件均值归一化）"),
+            "xlabel": ("倒频率（ms，对数坐标）" if kind in ("cep", "env_cep")
+                       else "频率（Hz，对数坐标）"),
+            "ylabel": ((psd_label + " PSD（信号单位²/Hz）")
+                       if kind in ("psd", "burst") else
+                       ("实倒谱幅值（按文件中位数归一化）" if kind == "cep"
+                        else "包络倒谱幅值（按文件中位数归一化）" if kind == "env_cep"
+                        else "包络谱（每文件均值归一化）")),
         })
     if kind in ("psd", "burst"):
         note = psd_label + "：同标签文件逐点平均；频率轴为对数，PSD 保留绝对幅值。"
+    elif kind == "cep":
+        note = "去趋势信号的实倒谱；每个文件按 0.2–50 ms 区间中位数归一化，" \
+               "再按标签逐点取中位数。"
+    elif kind == "env_cep":
+        note = "Hilbert 包络谱的对数倒谱；每个文件按 0.2–50 ms 区间中位数归一化，" \
+               "再按标签逐点取中位数。"
     else:
         note = "每个文件先按自身包络谱均值归一化，再按标签逐点平均；频率轴为对数。"
     return {"series": series, "note": note}
@@ -877,6 +926,12 @@ def _batch_payload(file_items, params):
             },
             "psd_compare": _average_group_spectra(
                 curve_items, "psd", psd_method_label
+            ),
+            "cepstrum_compare": _average_group_spectra(
+                curve_items, "cep"
+            ),
+            "envelope_cepstrum_compare": _average_group_spectra(
+                curve_items, "env_cep"
             ),
             "burst_compare": (
                 _average_group_spectra(curve_items, "burst", psd_method_label)

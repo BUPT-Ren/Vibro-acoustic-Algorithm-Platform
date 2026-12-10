@@ -1498,6 +1498,8 @@ function buildAiContext(source) {
       }),
       plots: {
         psd: compactPlot(data.plots.psd_compare),
+        cepstrum: compactPlot(data.plots.cepstrum_compare),
+        envelope_cepstrum: compactPlot(data.plots.envelope_cepstrum_compare),
         burst_psd: compactPlot(data.plots.burst_compare),
         envelope: compactPlot(data.plots.envelope_compare),
       },
@@ -2081,6 +2083,14 @@ function renderBatch(data) {
     {
       title: "② " + psdLabel + " PSD · " + data.aggregate_label,
       plot: data.plots.psd_compare,
+    },
+    {
+      title: "③ 实倒谱 · 组中位数",
+      plot: data.plots.cepstrum_compare,
+    },
+    {
+      title: "④ 包络倒谱 · 组中位数",
+      plot: data.plots.envelope_cepstrum_compare,
     },
   ];
   if (data.burst_enabled && data.plots.burst_compare &&
