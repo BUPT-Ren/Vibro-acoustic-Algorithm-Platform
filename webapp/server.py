@@ -789,11 +789,12 @@ def _average_group_spectra(items, kind, psd_label="Welch"):
     if kind in ("psd", "burst"):
         note = psd_label + "：同标签文件逐点平均；频率轴为对数，PSD 保留绝对幅值。"
     elif kind == "cep":
-        note = "去趋势信号的实倒谱；每个文件按 0.2–50 ms 区间中位数归一化，" \
-               "再按标签逐点取中位数。"
+        note = "实倒谱（原始信号）：直接对去趋势时域信号计算，不先提取包络。" \
+               "每个文件按 0.2–50 ms 区间中位数归一化，再按标签逐点取中位数。"
     elif kind == "env_cep":
-        note = "Hilbert 包络谱的对数倒谱；每个文件按 0.2–50 ms 区间中位数归一化，" \
-               "再按标签逐点取中位数。"
+        note = "包络倒谱（Hilbert 包络）：先提取包络，再对包络谱做倒谱，" \
+               "更侧重冲击重复和调制结构。每个文件按 0.2–50 ms 中位数归一化，" \
+               "再按标签逐点取中位数。两种倒谱的绝对高度不能直接比较。"
     else:
         note = "每个文件先按自身包络谱均值归一化，再按标签逐点平均；频率轴为对数。"
     return {"series": series, "note": note}

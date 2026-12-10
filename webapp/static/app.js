@@ -2068,6 +2068,8 @@ function renderBatch(data) {
       data.aggregate_label + "聚合 · " + psdLabel +
       batchBurstSuffix(data)
     : "当前只有一个标签；至少设置两种标签后，两条曲线才会出现在同一坐标系中。";
+  $("#batchCompareNote").textContent +=
+    "；倒谱标记：实倒谱=原始信号，包络倒谱=Hilbert包络。";
   const segmentCounts = (data.plots.rms_series || []).map(
     (item) => item.segment_count || (item.segment_t || []).length
   );
@@ -2077,19 +2079,19 @@ function renderBatch(data) {
   }
   const chartCards = [
     {
-      title: "① 滑动 RMS 分组统计",
+      title: "滑动 RMS 分组统计",
       plot: makeBatchRmsPlot(data),
     },
     {
-      title: "② " + psdLabel + " PSD · " + data.aggregate_label,
+      title: psdLabel + " PSD · " + data.aggregate_label,
       plot: data.plots.psd_compare,
     },
     {
-      title: "③ 实倒谱 · 组中位数",
+      title: "实倒谱（原始信号） · 组中位数",
       plot: data.plots.cepstrum_compare,
     },
     {
-      title: "④ 包络倒谱 · 组中位数",
+      title: "包络倒谱（Hilbert包络） · 组中位数",
       plot: data.plots.envelope_cepstrum_compare,
     },
   ];
@@ -2101,14 +2103,14 @@ function renderBatch(data) {
         ? "RMS ≥ " + fmtNum(data.burst_threshold) + " 爆发段 PSD"
         : "自动阈值爆发段 PSD");
     chartCards.push({
-      title: "③ " + burstTitle,
+      title: burstTitle,
       plot: data.plots.burst_compare,
     });
   }
-  const circled = ["①", "②", "③", "④", "⑤"];
-  chartCards.push({
-    title: circled[chartCards.length] + " 包络谱对比",
-    plot: data.plots.envelope_compare,
+  chartCards.push({ title: "包络谱对比", plot: data.plots.envelope_compare });
+  const circled = ["①", "②", "③", "④", "⑤", "⑥", "⑦"];
+  chartCards.forEach((item, index) => {
+    item.title = circled[index] + " " + item.title;
   });
   for (const item of chartCards) {
     appendBatchSpectrumChart(charts, item.title, item.plot);
@@ -2145,7 +2147,7 @@ function appendBatchSpectrumChart(container, title, plot) {
     color: item.color || batchLabelColor(item.name),
   }));
   const xLog = plot.xLog === undefined ? true : !!plot.xLog;
-  drawLine(canvas, series, null, 360, true, true, xLog);
+  drawLine(canvas, series, null, 360, true, true, xLog, title);
   const toolbar = document.createElement("div");
   toolbar.className = "plot-toolbar";
   const hint = document.createElement("span");
@@ -2706,7 +2708,7 @@ function yAxisFor(series, yLog) {
   return { log: false, lo: a.lo, hi: a.hi, ticks: a.ticks };
 }
 
-function drawLine(canvas, series, peaks, height, yLog, interactive, xLog) {
+function drawLine(canvas, series, peaks, height, yLog, interactive, xLog, title) {
   if (interactive !== false && !canvas._overlay) {
     const parent = canvas.parentElement;
     const wrap = document.createElement("div");
@@ -2724,6 +2726,7 @@ function drawLine(canvas, series, peaks, height, yLog, interactive, xLog) {
     height: height || 320,
     yLog: !!yLog,
     xLog: !!xLog,
+    title: title || "",
     interactive: interactive !== false,
     view: null,
     hover: null,
@@ -2740,10 +2743,16 @@ function renderLineChart(canvas) {
   const chart = canvas._chart;
   if (!chart || !chart.series.length) return;
   const { ctx, w, h } = fitCanvas(canvas, chart.height);
-  const padL = 56, padR = 38, padT = 14, padB = 36;
+  const padL = 56, padR = 38, padT = chart.title ? 38 : 14, padB = 36;
   const pw = w - padL - padR, ph = h - padT - padB;
   ctx.fillStyle = PLOT_BG;
   ctx.fillRect(0, 0, w, h);
+  if (chart.title) {
+    ctx.fillStyle = "#e7edf8";
+    ctx.font = "600 13px 'Segoe UI', 'Microsoft YaHei', sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText(chart.title, padL, 21);
+  }
 
   const txOf = (v) => chart.xLog ? (v > 0 ? Math.log10(v) : null) : v;
   let dataMin = Infinity, dataMax = -Infinity;
