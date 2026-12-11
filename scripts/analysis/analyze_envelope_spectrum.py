@@ -146,13 +146,16 @@ def _curve_comparison(frame):
         grid = np.geomspace(low, high, 2000)
         yn_i = np.interp(grid, xn, yn)
         yl_i = np.interp(grid, xl, yl)
+        corr_mask = (grid >= 10.0) & (grid <= 2000.0)
         ratio_db = 10.0 * np.log10(
             np.maximum(yl_i, 1e-30) / np.maximum(yn_i, 1e-30)
         )
         bands = [(0.1, 10), (10, 100), (100, 1000), (1000, 10000)]
         item = {
             "valve": valve,
-            "correlation": float(np.corrcoef(yn_i, yl_i)[0, 1]),
+            "correlation": float(
+                np.corrcoef(yn_i[corr_mask], yl_i[corr_mask])[0, 1]
+            ),
         }
         for low_band, high_band in bands:
             mask = (grid >= low_band) & (grid < high_band)
