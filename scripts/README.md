@@ -51,6 +51,7 @@ python -m scripts.verification.verify_cwru_42
 python -m scripts.analysis.run_cwru_baseline
 
 # 可视化与文档
+python -m scripts.visualization.plot_lab_quiet_vs_knock
 python -m scripts.visualization.plot_all_algos
 python -m scripts.visualization.plot_compare
 python -m scripts.visualization.generate_algorithm_flowcharts
