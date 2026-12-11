@@ -16,6 +16,7 @@ webapp/data_sources.local.json
 
 # 临时与系统文件
 tmp/
+周一汇报/
 *.log
 .env
 .DS_Store
