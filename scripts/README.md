@@ -40,6 +40,9 @@ python -m scripts.analysis.compare_100_good_screwdriver
 # 通过 Web 前端运行指定口径的实倒谱/包络倒谱对比
 node scripts/visualization/run_frontend_cepstrum.js "65口径阀门" "65口径" 22 30
 
+# 统计 Hilbert 包络谱特征的区分能力
+python -m scripts.analysis.analyze_envelope_spectrum
+
 # 放散7 / CWRU 全接口验证
 python -m scripts.verification.verify_fangsan7
 python -m scripts.verification.verify_cwru_42
