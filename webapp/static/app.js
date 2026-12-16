@@ -32,7 +32,7 @@ const COLORS = [
   "#4f8cff", "#34d399", "#fbbf24", "#f87171", "#a78bfa",
   "#38bdf8", "#f472b6", "#a3e635", "#fb923c", "#818cf8",
 ];
-const BATCH_LABELS = ["正常", "泄漏", "底噪", "敲击", "未标注"];
+const BATCH_LABELS = ["正常", "不泄露", "泄漏", "底噪", "敲击", "未标注"];
 const batchTimer = { handle: null, startedAt: 0 };
 const PREPROCESS_OPTIONS = {
   auto: { title: "自动预处理", meta: "真实数据去趋势，合成数据不处理", mark: "A" },
@@ -1701,6 +1701,8 @@ function updateBatchFileSummary() {
 }
 
 function inferBatchLabel(path) {
+  if (path.indexOf("不泄露") >= 0) return "不泄露";
+  if (path.indexOf("泄漏") >= 0) return "泄漏";
   if (path.indexOf("安静") >= 0) return "底噪";
   if (path.indexOf("敲击") >= 0) return "敲击";
   if (path.indexOf("底噪") >= 0) return "底噪";
@@ -1946,6 +1948,7 @@ function batchBurstSuffix(data) {
 
 function batchLabelColor(label) {
   return {
+    "不泄露": COLORS[0],
     "正常": COLORS[0],
     "底噪": COLORS[0],
     "泄漏": COLORS[3],

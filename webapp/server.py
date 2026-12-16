@@ -452,7 +452,9 @@ def _float_list(arr):
 
 def _label_order(label):
     """批量对比中的标签显示顺序。"""
-    return {"正常": 0, "底噪": 1, "泄漏": 2, "敲击": 3}.get(label, 4)
+    return {
+        "不泄露": 0, "正常": 0, "底噪": 1, "泄漏": 2, "敲击": 3,
+    }.get(label, 4)
 
 
 def _stats(arr):
