@@ -43,6 +43,9 @@ node scripts/visualization/run_frontend_cepstrum.js "65口径阀门" "65口径" 
 # 通过 Web 前端运行蚌埠直管三组 PSD 对比
 node scripts/visualization/run_frontend_bengbu_psd.js
 
+# 通过 Web 前端运行蚌埠弯管四组 PSD 对比
+node scripts/visualization/run_frontend_bengbu_psd.js bent
+
 # 统计 Hilbert 包络谱特征的区分能力
 python -m scripts.analysis.analyze_envelope_spectrum
 

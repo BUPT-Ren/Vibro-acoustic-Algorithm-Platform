@@ -9,29 +9,48 @@ const EDGE_EXECUTABLE = process.env.EDGE_PATH ||
   "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe";
 const { chromium } = require(PLAYWRIGHT_MODULE);
 
-const OUTPUT_DIR = path.resolve(
-  __dirname,
-  "../../results/蚌埠直管_PSD对比",
-);
+const MODE = (process.argv[2] || "straight").toLowerCase();
+const CONFIGS = {
+  straight: {
+    label: "蚌埠直管",
+    output: "蚌埠直管_PSD对比",
+    cases: [
+      {
+        name: "直管5M",
+        normal: "蚌埠测试数据/安徽蚌埠直管/加压3000PA  不泄露/直管 5M",
+        leak: "蚌埠测试数据/安徽蚌埠直管/加压 泄漏/5m 漏气",
+      },
+      {
+        name: "回一个弯",
+        normal: "蚌埠测试数据/安徽蚌埠直管/加压3000PA  不泄露/回一个弯",
+        leak: "蚌埠测试数据/安徽蚌埠直管/加压 泄漏/回一个弯漏气",
+      },
+      {
+        name: "回两个弯",
+        normal: "蚌埠测试数据/安徽蚌埠直管/加压3000PA  不泄露/回两个弯",
+        leak: "蚌埠测试数据/安徽蚌埠直管/加压 泄漏/回两个弯漏气",
+      },
+    ],
+  },
+  bent: {
+    label: "蚌埠弯管",
+    output: "蚌埠弯管_PSD对比",
+    cases: ["第一个回弯", "第二个回弯", "第三个回弯", "第四个回弯"].map(
+      (name) => ({
+        name,
+        normal: `蚌埠测试数据/安徽蚌埠弯管/${name}/不泄露`,
+        leak: `蚌埠测试数据/安徽蚌埠弯管/${name}/泄漏`,
+      }),
+    ),
+  },
+};
+const CONFIG = CONFIGS[MODE];
+if (!CONFIG) {
+  throw new Error("未知模式：" + MODE + "，可选 straight 或 bent");
+}
+const OUTPUT_DIR = path.resolve(__dirname, "../../results", CONFIG.output);
+const CASES = CONFIG.cases;
 fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-
-const CASES = [
-  {
-    name: "直管5M",
-    normal: "蚌埠测试数据/安徽蚌埠直管/加压3000PA  不泄露/直管 5M",
-    leak: "蚌埠测试数据/安徽蚌埠直管/加压 泄漏/5m 漏气",
-  },
-  {
-    name: "回一个弯",
-    normal: "蚌埠测试数据/安徽蚌埠直管/加压3000PA  不泄露/回一个弯",
-    leak: "蚌埠测试数据/安徽蚌埠直管/加压 泄漏/回一个弯漏气",
-  },
-  {
-    name: "回两个弯",
-    normal: "蚌埠测试数据/安徽蚌埠直管/加压3000PA  不泄露/回两个弯",
-    leak: "蚌埠测试数据/安徽蚌埠直管/加压 泄漏/回两个弯漏气",
-  },
-];
 
 async function setSelect(page, selector, value) {
   await page.evaluate(({ selector, value }) => {
@@ -138,7 +157,7 @@ async function runCase(browser, item) {
         canvas._chart.title = title;
         renderLineChart(canvas);
       }
-    }, `② 蚌埠直管 ${item.name} · 不泄露 vs 泄漏 · Welch PSD`);
+    }, `② ${CONFIG.label} ${item.name} · 不泄露 vs 泄漏 · Welch PSD`);
     await page.waitForTimeout(200);
 
     const imageUrl = await psdCard.locator("canvas").first()
