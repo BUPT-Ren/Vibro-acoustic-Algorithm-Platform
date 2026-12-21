@@ -6,7 +6,7 @@
 ## 1. 项目概览
 
 - 核心算法：`vibroacoustic/` Python 包，9 个子模块；Web 算法目录当前收录 43 个入口，核心依赖仅 numpy/scipy。
-- Web 前端：`webapp/`，标准库 `http.server` 后端 + 深色仪表盘前端，零第三方 Web 框架。
+- Web 前端：`webapp/`，标准库 `http.server` 后端 + SQLite 状态库 + 深色仪表盘前端，零第三方 Web 框架。
 - 文档：仓库根目录的 Markdown 文档与 `notes/` 下的数学推导。
 - 辅助脚本：`scripts/` 按分析、验证、可视化、导出和实验分类；根目录只保留
   `setup.py` 作为包构建入口。
@@ -27,7 +27,7 @@
 - 提交信息用约定式前缀：`feat:` `fix:` `docs:` `refactor:` `test:` `chore:`。
 - 每次提交只做一件事，提交前运行第 4 节测试。
 - `.gitignore` 已排除、严禁提交：`数据/`、`results/`、`dist/`、`__pycache__/`、
-  `webapp/uploads/`、`webapp/outputs/`、`tmp/`。
+  `webapp/uploads/`、`webapp/outputs/`、`webapp/data/`、`tmp/`。
 - 常用命令（在仓库根目录执行）：
   - 查看状态：`git status`、`git diff`
   - 提交：`git add -A` 后 `git commit -m "feat: ..."`

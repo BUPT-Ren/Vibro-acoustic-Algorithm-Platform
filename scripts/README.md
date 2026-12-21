@@ -53,6 +53,10 @@ python -m scripts.analysis.analyze_envelope_spectrum
 python -m scripts.verification.verify_fangsan7
 python -m scripts.verification.verify_cwru_42
 
+# Web 工作台 SQLite 状态库验证
+python -m scripts.verification.verify_web_database
+node scripts/verification/verify_web_ui_database.js
+
 # CWRU 小样本基线
 python -m scripts.analysis.run_cwru_baseline
 

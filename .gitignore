@@ -12,6 +12,7 @@ results/
 # Web 运行时产物
 webapp/uploads/
 webapp/outputs/
+webapp/data/
 webapp/data_sources.local.json
 
 # 临时与系统文件

@@ -36,14 +36,34 @@ python webapp/server.py 9000
 - `POST /api/psd` 计算单边 PSD（Welch / 周期图 / 多窗谱 / Burg），支持 AIN1/AIN2、分段聚合与爆发段筛选
 - `GET /api/ai/status` 返回 AI 是否已配置、当前模型与服务地址
 - `POST /api/ai/analyze` 把当前结果的结构化摘要发送给 AI，并返回中文解读
+- `GET /api/param-presets`、`POST /api/param-presets`、`DELETE /api/param-presets/<id>` 读取、保存和删除参数方案
+- `GET /api/runs` 查询算法、PSD 和 AI 运行记录
+- `GET /api/batch/jobs`、`GET /api/batch/jobs/<id>` 查询批量任务及逐文件状态
+- `GET /api/db/status` 返回 SQLite 数据库路径和各表记录数
+
+## 状态数据库
+
+后端使用 Python 自带 SQLite，默认数据库文件为 `webapp/data/state.db`，可用环境变量
+`VIBRO_STATE_DB` 指定其他路径。数据库只保存元数据、参数、任务状态和结果摘要；
+原始 CSV、图片、逐文件 CSV 和大型数组仍保存在文件系统中。
+
+数据表：
+
+- `datasets`：数据源文件索引和基本元信息；
+- `param_presets`：按算法保存的参数方案；
+- `analysis_runs`：算法、PSD、AI 调用记录和运行状态；
+- `batch_jobs`：批量任务总体状态、进度和参数；
+- `batch_items`：批量任务中每个文件的状态、标签和指标。
+
+数据库目录已加入 `.gitignore`，运行数据不会提交到 Git。
 
 ## 普通算法工作区
 
 - 信号来源支持合成信号、本地 CSV 和上传 CSV；
 - 真实数据可选择不处理、仅去除均值或去除均值 + 线性趋势；
-- 算法参数支持命名方案保存和加载；
+- 算法参数支持命名方案保存和加载，方案保存在后端 SQLite，不再只依赖浏览器；
 - 结果支持曲线、热力图、表格、文本和完整流水线图；
-- 每次成功运行进入浏览器运行历史，可回放参数和信号；
+- 每次运行写入 SQLite，刷新或更换浏览器后仍可读取历史并回放参数和信号；
 - 结果可按类型导出 PNG、CSV、JSON 或 TXT。
 
 ## 数据目录

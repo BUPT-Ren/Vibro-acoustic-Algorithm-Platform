@@ -7,6 +7,8 @@
 - GET  /api/catalog      算法目录
 - GET  /api/presets      合成信号预设
 - GET  /api/datasets     本地 CSV 数据集列表
+- GET  /api/runs         算法/PSD/批量运行记录
+- GET  /api/param-presets 参数方案
 - POST /api/upload       上传 CSV（原始字节流）
 - POST /api/run          执行算法
 
@@ -26,7 +28,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib import error as urlerror
 from urllib import request as urlrequest
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 try:
     sys.stdout.reconfigure(encoding="utf-8")
@@ -44,6 +46,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(HERE)
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
 
 
 def _load_local_env():
@@ -73,6 +77,10 @@ DATA_SOURCE_CONFIG = os.environ.get(
     "VIBRO_DATA_SOURCES_FILE",
     os.path.join(WEBAPP_ROOT, "data_sources.local.json"),
 )
+STATE_DB_PATH = os.environ.get(
+    "VIBRO_STATE_DB",
+    os.path.join(WEBAPP_ROOT, "data", "state.db"),
+)
 for _d in (UPLOAD_DIR, OUTPUT_DIR):
     os.makedirs(_d, exist_ok=True)
 
@@ -80,6 +88,9 @@ import vibroacoustic  # noqa: E402
 import vibroacoustic.pipeline  # noqa: E402  # 显式导入，pipeline 不在 __init__ 的平铺列表里
 from vibroacoustic.features import FEATURE_NAMES, extract_features  # noqa: E402
 from catalog import ALGORITHMS, GROUPS, BRIEFS, by_id  # noqa: E402
+import state_db  # noqa: E402
+
+state_db.configure(STATE_DB_PATH)
 
 CLASSIFIER_FEATURES = [name for name in FEATURE_NAMES if name != "mean"]
 try:
@@ -88,6 +99,15 @@ try:
     )
 except ValueError:
     MAX_BATCH_FILES = 120
+
+
+def _db_call(fn, *args, **kwargs):
+    """数据库故障不应阻断算法计算；失败时写日志并返回 None。"""
+    try:
+        return fn(*args, **kwargs)
+    except Exception:
+        sys.stderr.write("[state-db] %s\n" % traceback.format_exc(limit=4))
+        return None
 
 
 AI_BASE_PROMPT = """你是一名有现场经验的声振信号分析工程师，正在和同事讨论刚跑出的结果。
@@ -853,7 +873,7 @@ def _stump_classifier(rows):
     }
 
 
-def _batch_payload(file_items, params):
+def _batch_payload(file_items, params, progress_cb=None):
     params = dict(params)
     params["channel"] = "AIN1"
     rows = []
@@ -864,20 +884,34 @@ def _batch_payload(file_items, params):
     if psd_method not in PSD_METHOD_LABELS:
         psd_method = "welch"
     psd_method_label = PSD_METHOD_LABELS[psd_method]
-    for item in file_items:
+    for item_index, item in enumerate(file_items):
+        item_started = time.perf_counter()
         rel = item.get("path")
         if not rel:
             continue
-        full = _resolve_dataset(rel)
-        display_path = _dataset_display_path(rel)
-        label = item.get("label", "未标注")
-        row, curves, rms_item, item_settings = _batch_metrics(
-            full, label, display_path, params
-        )
-        rows.append(row)
-        curve_items.append({"label": label, "curves": curves})
-        rms_items.append(rms_item)
-        settings = item_settings
+        try:
+            full = _resolve_dataset(rel)
+            display_path = _dataset_display_path(rel)
+            label = item.get("label", "未标注")
+            row, curves, rms_item, item_settings = _batch_metrics(
+                full, label, display_path, params
+            )
+            rows.append(row)
+            curve_items.append({"label": label, "curves": curves})
+            rms_items.append(rms_item)
+            settings = item_settings
+            if progress_cb is not None:
+                progress_cb(
+                    item_index, item, row, None,
+                    (time.perf_counter() - item_started) * 1000.0,
+                )
+        except Exception as exc:
+            if progress_cb is not None:
+                progress_cb(
+                    item_index, item, None, str(exc),
+                    (time.perf_counter() - item_started) * 1000.0,
+                )
+            raise
 
     labels = sorted(set(r["label"] for r in rows), key=_label_order)
     metric_keys = [k for k, _ in BATCH_COLUMNS
@@ -1292,6 +1326,18 @@ def _psd_payload(path, params):
 # --------------------------------------------------------------------------- #
 # 信号物化
 # --------------------------------------------------------------------------- #
+def _signal_ref(sig_cfg):
+    """返回数据库中使用的稳定信号引用。"""
+    stype = sig_cfg.get("type", "synthetic")
+    if stype == "synthetic":
+        return "synthetic/" + str(sig_cfg.get("preset") or "sine50")
+    if stype == "csv":
+        return sig_cfg.get("path") or ""
+    if stype == "upload":
+        return "upload/" + str(sig_cfg.get("id") or "")
+    return stype
+
+
 def _materialize(sig_cfg):
     """根据前端 signal 配置返回 (x, fs, label)。"""
     stype = sig_cfg.get("type", "synthetic")
@@ -1809,6 +1855,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
+        query = parse_qs(parsed.query)
         if path in ("/", "/index.html"):
             return self._serve_file(os.path.join(WEBAPP_ROOT, "static", "index.html"),
                                     "text/html; charset=utf-8")
@@ -1828,7 +1875,50 @@ class Handler(BaseHTTPRequestHandler):
                                                  "feature": p.get("feature", "")}
                                                  for p in PRESETS]})
         if path == "/api/datasets":
-            return self._send_json({"datasets": _list_datasets()})
+            datasets = _list_datasets()
+            _db_call(state_db.sync_datasets, datasets)
+            return self._send_json({"datasets": datasets})
+        if path == "/api/param-presets":
+            algorithm_id = (query.get("algorithm_id") or [None])[0]
+            return self._send_json({
+                "ok": True,
+                "presets": _db_call(
+                    state_db.list_param_presets, algorithm_id
+                ) or [],
+            })
+        if path == "/api/runs":
+            kind = (query.get("kind") or [None])[0]
+            try:
+                limit = int((query.get("limit") or ["50"])[0])
+            except Exception:
+                limit = 50
+            return self._send_json({
+                "ok": True,
+                "runs": _db_call(state_db.list_analysis_runs, kind, limit) or [],
+            })
+        if path == "/api/batch/jobs":
+            try:
+                limit = int((query.get("limit") or ["30"])[0])
+            except Exception:
+                limit = 30
+            return self._send_json({
+                "ok": True,
+                "jobs": _db_call(state_db.list_batch_jobs, limit) or [],
+            })
+        if path.startswith("/api/batch/jobs/"):
+            try:
+                job_id = int(path.rsplit("/", 1)[1])
+            except ValueError:
+                return self._send_json({"ok": False, "error": "非法任务 ID"}, 400)
+            job = _db_call(state_db.get_batch_job, job_id)
+            if job is None:
+                return self._send_json({"ok": False, "error": "任务不存在"}, 404)
+            return self._send_json({"ok": True, "job": job})
+        if path == "/api/db/status":
+            return self._send_json({
+                "ok": True,
+                "database": _db_call(state_db.status) or {},
+            })
         if path == "/api/batch/files":
             return self._send_json({"files": [
                 {"path": p, "label": l, "name": os.path.basename(p)}
@@ -1857,9 +1947,33 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_psd(body)
         if parsed.path == "/api/ai/analyze":
             return self._handle_ai_analyze(body)
+        if parsed.path == "/api/param-presets":
+            return self._handle_param_preset(body)
         if parsed.path == "/api/run":
             return self._handle_run(body)
         return self._send_json({"error": "not found"}, 404)
+
+    def do_DELETE(self):
+        parsed = urlparse(self.path)
+        if parsed.path.startswith("/api/runs/"):
+            try:
+                run_id = int(parsed.path.rsplit("/", 1)[1])
+            except ValueError:
+                return self._send_json({
+                    "ok": False, "error": "非法运行 ID",
+                }, 400)
+            deleted = _db_call(state_db.delete_analysis_run, run_id)
+            return self._send_json({"ok": bool(deleted)}, 200 if deleted else 404)
+        if parsed.path.startswith("/api/param-presets/"):
+            try:
+                preset_id = int(parsed.path.rsplit("/", 1)[1])
+            except ValueError:
+                return self._send_json({
+                    "ok": False, "error": "非法方案 ID",
+                }, 400)
+            deleted = _db_call(state_db.delete_param_preset, preset_id)
+            return self._send_json({"ok": bool(deleted)}, 200 if deleted else 404)
+        return self._send_json({"ok": False, "error": "not found"}, 404)
 
     def _serve_file(self, fpath, ctype):
         try:
@@ -1878,7 +1992,35 @@ class Handler(BaseHTTPRequestHandler):
             f.write(body)
         return self._send_json({"ok": True, "id": uid, "size": len(body)})
 
+    def _handle_param_preset(self, body):
+        try:
+            req = json.loads(body.decode("utf-8")) if body else {}
+            algorithm_id = str(req.get("algorithm_id") or "").strip()
+            name = str(req.get("name") or "").strip()
+            params = req.get("params")
+            if not algorithm_id or by_id(algorithm_id) is None:
+                raise ValueError("未知算法")
+            if not name:
+                raise ValueError("方案名不能为空")
+            if not isinstance(params, dict):
+                raise ValueError("参数必须是对象")
+            preset = _db_call(
+                state_db.save_param_preset,
+                algorithm_id,
+                name[:120],
+                params,
+            )
+            if preset is None:
+                raise RuntimeError("数据库写入失败")
+            return self._send_json({"ok": True, "preset": preset})
+        except ValueError as exc:
+            return self._send_json({"ok": False, "error": str(exc)}, 400)
+        except Exception as exc:
+            return self._send_json({"ok": False, "error": str(exc)}, 500)
+
     def _handle_batch(self, body):
+        job_id = None
+        started_at = time.perf_counter()
         try:
             req = json.loads(body.decode("utf-8")) if body else {}
             params = req.get("params") or {}
@@ -1890,26 +2032,146 @@ class Handler(BaseHTTPRequestHandler):
                     "ok": False,
                     "error": "一次最多 %d 个文件" % MAX_BATCH_FILES,
                 }, 400)
-            return self._send_json(_batch_payload(items, params))
+            db_items = []
+            for item in items:
+                entry = dict(item)
+                entry["display_path"] = _dataset_display_path(entry.get("path"))
+                db_items.append(entry)
+            job_id = _db_call(
+                state_db.create_batch_job,
+                db_items,
+                params,
+                req.get("name") or "批量对比",
+            )
+            if job_id is not None:
+                _db_call(
+                    state_db.update_batch_job,
+                    job_id,
+                    status="running",
+                    started=True,
+                )
+
+            completed = 0
+            failed = 0
+
+            def _progress(index, item, row, error, duration_ms):
+                nonlocal completed, failed
+                if job_id is None:
+                    return
+                if row is not None:
+                    completed += 1
+                    _db_call(
+                        state_db.update_batch_item,
+                        job_id, index, "completed",
+                        metrics=row, duration_ms=duration_ms,
+                    )
+                else:
+                    failed += 1
+                    _db_call(
+                        state_db.update_batch_item,
+                        job_id, index, "failed",
+                        error_message=error, duration_ms=duration_ms,
+                    )
+                _db_call(
+                    state_db.update_batch_job,
+                    job_id,
+                    status="running",
+                    completed_files=completed,
+                    failed_files=failed,
+                )
+
+            payload = _batch_payload(items, params, progress_cb=_progress)
+            payload["job_id"] = job_id
+            duration_ms = (time.perf_counter() - started_at) * 1000.0
+            if job_id is not None:
+                _db_call(
+                    state_db.update_batch_job,
+                    job_id,
+                    status="completed",
+                    completed_files=completed,
+                    failed_files=failed,
+                    summary={
+                        "labels": payload.get("labels", []),
+                        "rows": len(payload.get("rows", [])),
+                        "channel": payload.get("channel"),
+                        "psd_method": payload.get("psd_method"),
+                    },
+                    duration_ms=duration_ms,
+                    finished=True,
+                )
+            return self._send_json(payload)
         except Exception as e:
+            if job_id is not None:
+                _db_call(
+                    state_db.update_batch_job,
+                    job_id,
+                    status="failed",
+                    duration_ms=(time.perf_counter() - started_at) * 1000.0,
+                    error_message=str(e),
+                    finished=True,
+                )
             return self._send_json({"ok": False, "error": str(e)}, 500)
 
     def _handle_psd(self, body):
+        run_id = None
+        started_at = time.perf_counter()
+        sig = {}
         try:
             req = json.loads(body.decode("utf-8")) if body else {}
             sig = req.get("signal") or {}
+            params = req.get("params") or {}
             stype = sig.get("type")
             if stype == "upload":
                 path = _resolve_upload(sig.get("id"))
+                dataset_ref = "upload/" + str(sig.get("id") or "")
             elif stype == "csv" and sig.get("path"):
                 path = _resolve_dataset(sig.get("path"))
+                dataset_ref = sig.get("path")
             else:
                 raise ValueError("PSD 分析需要先在左侧选择本地 CSV 或上传文件")
-            return self._send_json(_psd_payload(path, req.get("params") or {}))
+            run_id = _db_call(
+                state_db.create_analysis_run,
+                "psd",
+                "psd",
+                dataset_ref,
+                sig,
+                params,
+            )
+            payload = _psd_payload(path, params)
+            duration_ms = (time.perf_counter() - started_at) * 1000.0
+            signal_label = (
+                _dataset_display_path(dataset_ref)
+                if dataset_ref and not dataset_ref.startswith("upload/")
+                else "上传文件·" + os.path.basename(path)
+            )
+            payload["run_id"] = run_id
+            if run_id is not None:
+                _db_call(
+                    state_db.finish_analysis_run,
+                    run_id,
+                    "completed",
+                    duration_ms=duration_ms,
+                    summary={
+                        "series": [item.get("name") for item in payload.get("series", [])],
+                        "summary": payload.get("summary", []),
+                    },
+                    signal_label=signal_label,
+                )
+            return self._send_json(payload)
         except Exception as e:
+            if run_id is not None:
+                _db_call(
+                    state_db.finish_analysis_run,
+                    run_id,
+                    "failed",
+                    duration_ms=(time.perf_counter() - started_at) * 1000.0,
+                    error_message=str(e),
+                )
             return self._send_json({"ok": False, "error": str(e)}, 500)
 
     def _handle_ai_analyze(self, body):
+        run_id = None
+        started_at = time.perf_counter()
         try:
             req = json.loads(body.decode("utf-8")) if body else {}
             context = req.get("context")
@@ -1918,17 +2180,56 @@ class Handler(BaseHTTPRequestHandler):
                     {"ok": False, "error": "缺少结构化分析上下文"}, 400
                 )
             style = _normalize_ai_style(req.get("style"))
-            text = _call_ai_analysis(context, req.get("question"), style)
             cfg = _ai_config()
-            return self._send_json({
+            run_id = _db_call(
+                state_db.create_analysis_run,
+                "ai",
+                cfg.get("model"),
+                None,
+                {"question": req.get("question") or "", "style": style},
+                {"context_type": context.get("type")},
+            )
+            text = _call_ai_analysis(context, req.get("question"), style)
+            payload = {
                 "ok": True,
                 "text": text,
                 "model": cfg["model"],
                 "style": style,
-            })
+                "run_id": run_id,
+            }
+            if run_id is not None:
+                _db_call(
+                    state_db.finish_analysis_run,
+                    run_id,
+                    "completed",
+                    duration_ms=(time.perf_counter() - started_at) * 1000.0,
+                    summary={
+                        "model": cfg["model"],
+                        "style": style,
+                        "question": req.get("question") or "",
+                        "text": text,
+                    },
+                )
+            return self._send_json(payload)
         except ValueError as e:
+            if run_id is not None:
+                _db_call(
+                    state_db.finish_analysis_run,
+                    run_id,
+                    "failed",
+                    duration_ms=(time.perf_counter() - started_at) * 1000.0,
+                    error_message=str(e),
+                )
             return self._send_json({"ok": False, "error": str(e)}, 400)
         except Exception as e:
+            if run_id is not None:
+                _db_call(
+                    state_db.finish_analysis_run,
+                    run_id,
+                    "failed",
+                    duration_ms=(time.perf_counter() - started_at) * 1000.0,
+                    error_message=str(e),
+                )
             return self._send_json({"ok": False, "error": str(e)}, 502)
 
     def _handle_preview(self, body):
@@ -1972,7 +2273,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json({"ok": False, "error": "未知算法: %s" % aid}, 400)
         sig_cfg = dict(req.get("signal") or {"type": "synthetic", "preset": "sine50"})
         sig_cfg["params"] = req.get("params") or {}
+        run_id = None
+        signal_record = dict(sig_cfg)
+        signal_record.pop("params", None)
         try:
+            run_id = _db_call(
+                state_db.create_analysis_run,
+                "algorithm",
+                aid,
+                _signal_ref(sig_cfg),
+                signal_record,
+                sig_cfg["params"],
+            )
             raw, extra, elapsed = _run_algorithm(entry, sig_cfg)
             plot = _format_result(entry, raw, extra, extra.get("x_in"))
             resp = {
@@ -1995,8 +2307,33 @@ class Handler(BaseHTTPRequestHandler):
                 ),
                 "plot": plot,
             }
+            resp["run_id"] = run_id
+            if run_id is not None:
+                _db_call(
+                    state_db.finish_analysis_run,
+                    run_id,
+                    "completed",
+                    duration_ms=resp["elapsed_ms"],
+                    signal_label=resp["label"],
+                    summary={
+                        "title": entry["title"],
+                        "signalLabel": resp["label"],
+                        "elapsed": resp["elapsed_ms"],
+                        "n": resp["n"],
+                        "fs": resp["fs"],
+                        "kind": plot.get("kind"),
+                        "summary": (plot.get("summary") or [])[:2],
+                    },
+                )
             return self._send_json(resp)
         except Exception as e:
+            if run_id is not None:
+                _db_call(
+                    state_db.finish_analysis_run,
+                    run_id,
+                    "failed",
+                    error_message=str(e),
+                )
             msg = str(e)
             if "pywt" in msg.lower() or "pymodule named 'pywt'" in msg:
                 msg = "缺少依赖 PyWavelets（小波类算法需要）：pip install PyWavelets"
@@ -2042,6 +2379,7 @@ def _list_datasets():
 
 def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
+    _db_call(state_db.sync_datasets, _list_datasets())
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     print("vibroacoustic web 已启动： http://127.0.0.1:%d  （Ctrl+C 停止）" % port)
     try:

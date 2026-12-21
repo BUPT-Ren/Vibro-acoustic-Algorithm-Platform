@@ -115,9 +115,9 @@ async function init() {
     populateAlgos();
     bindEvents();
     initPreprocess();
-    loadHistory();
+    await loadHistory();
     renderHistory();
-    loadParamPresets();
+    await loadParamPresets();
     renderParamPresets();
     initBatch();
     initPsd();
@@ -2301,6 +2301,7 @@ const HISTORY_KEY = "vibroacoustic.history";
 function pushHistory(data) {
   if (!state.currentAlgo || !data || !data.plot) return;
   const entry = {
+    runId: data.run_id || null,
     time: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
     algoId: state.currentAlgo.id,
     title: state.currentAlgo.title,
@@ -2319,13 +2320,50 @@ function pushHistory(data) {
   renderHistory();
 }
 
-function loadHistory() {
+function historyFromDbRun(run) {
+  const summary = run.summary || {};
+  let time = run.created_at || "";
+  const parsed = new Date(time);
+  if (!isNaN(parsed.getTime())) {
+    time = parsed.toLocaleTimeString("zh-CN", { hour12: false });
+  } else {
+    time = time.slice(11, 19);
+  }
+  return {
+    runId: run.id,
+    time: time,
+    algoId: run.algorithm_id,
+    title: summary.title || run.algorithm_id,
+    signal: run.signal || {},
+    signalLabel: run.signal_label || summary.signalLabel || "",
+    params: run.params || {},
+    elapsed: summary.elapsed != null ? summary.elapsed : run.duration_ms,
+    n: summary.n,
+    fs: summary.fs,
+    kind: summary.kind,
+    summary: (summary.summary || []).slice(0, 2),
+  };
+}
+
+async function loadHistory() {
+  let localHistory = [];
   try {
     const raw = localStorage.getItem(HISTORY_KEY);
-    state.history = raw ? JSON.parse(raw) : [];
+    localHistory = raw ? JSON.parse(raw) : [];
   } catch (e) {
-    state.history = [];
+    localHistory = [];
   }
+  try {
+    const data = await jsonGet("api/runs?kind=algorithm&limit=30");
+    const persisted = (data.runs || [])
+      .filter((run) => run.status === "completed")
+      .map(historyFromDbRun);
+    const legacy = localHistory.filter((entry) => !entry.runId);
+    state.history = persisted.concat(legacy).slice(0, 30);
+  } catch (e) {
+    state.history = localHistory;
+  }
+  saveHistory();
 }
 
 function saveHistory() {
@@ -2426,12 +2464,43 @@ function applyParams(values) {
 
 const PARAM_PRESET_KEY = "vibroacoustic.paramPresets";
 
-function loadParamPresets() {
+async function loadParamPresets() {
+  let localPresets = {};
   try {
     const raw = localStorage.getItem(PARAM_PRESET_KEY);
-    state.paramPresets = raw ? JSON.parse(raw) : {};
+    localPresets = raw ? JSON.parse(raw) : {};
   } catch (e) {
-    state.paramPresets = {};
+    localPresets = {};
+  }
+  try {
+    const data = await jsonGet("api/param-presets");
+    const merged = {};
+    for (const preset of data.presets || []) {
+      if (!merged[preset.algorithm_id]) merged[preset.algorithm_id] = {};
+      merged[preset.algorithm_id][preset.name] = preset.params || {};
+    }
+    // 将旧浏览器里的方案迁移到后端数据库，之后跨浏览器也能读取。
+    for (const algorithmId of Object.keys(localPresets)) {
+      const bucket = localPresets[algorithmId] || {};
+      for (const name of Object.keys(bucket)) {
+        if (merged[algorithmId] && merged[algorithmId][name]) continue;
+        try {
+          await jsonPost("api/param-presets", {
+            algorithm_id: algorithmId,
+            name: name,
+            params: bucket[name],
+          });
+          if (!merged[algorithmId]) merged[algorithmId] = {};
+          merged[algorithmId][name] = bucket[name];
+        } catch (e) {
+          /* 某个旧方案迁移失败不影响其余方案。 */
+        }
+      }
+    }
+    state.paramPresets = merged;
+    saveParamPresets();
+  } catch (e) {
+    state.paramPresets = localPresets;
   }
 }
 
@@ -2466,15 +2535,28 @@ function renderParamPresets() {
   }
 }
 
-function saveParamPreset() {
+async function saveParamPreset() {
   if (!state.currentAlgo) return;
   const name = $("#presetName").value.trim() || state.currentAlgo.title;
+  const params = collectParams();
+  try {
+    const data = await jsonPost("api/param-presets", {
+      algorithm_id: state.currentAlgo.id,
+      name: name,
+      params: params,
+    });
+    if (!data.ok) throw new Error(data.error || "保存失败");
+  } catch (e) {
+    $("#presetName").title = "保存到数据库失败：" + e.message;
+    return;
+  }
   const bucket = state.paramPresets[state.currentAlgo.id] || {};
-  bucket[name] = collectParams();
+  bucket[name] = params;
   state.paramPresets[state.currentAlgo.id] = bucket;
   saveParamPresets();
   renderParamPresets();
   $("#presetSelectAlgo").value = name;
+  $("#presetName").title = "已保存到数据库";
 }
 
 function loadParamPreset() {
