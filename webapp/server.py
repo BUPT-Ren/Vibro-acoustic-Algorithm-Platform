@@ -107,6 +107,7 @@ CORS_ORIGIN = (os.environ.get("VIBRO_CORS_ORIGIN") or "*").strip() or "*"
 
 import vibroacoustic  # noqa: E402
 import vibroacoustic.pipeline  # noqa: E402  # 显式导入，pipeline 不在 __init__ 的平铺列表里
+from vibroacoustic.compat import trapz as _trapz  # noqa: E402
 from vibroacoustic.features import FEATURE_NAMES, extract_features  # noqa: E402
 from catalog import ALGORITHMS, GROUPS, BRIEFS, by_id  # noqa: E402
 import state_db  # noqa: E402
@@ -589,11 +590,11 @@ def _stats(arr):
 def _band_ratios(f, p):
     """四个关注频带的能量占比（%）。"""
     bands = [(0, 1e3), (1e3, 10e3), (10e3, 100e3), (100e3, 500e3)]
-    total = float(np.trapz(p, f))
+    total = float(_trapz(p, f))
     out = []
     for lo, hi in bands:
         m = (f >= lo) & (f <= hi)
-        out.append(float(100.0 * np.trapz(p[m], f[m]) / total)
+        out.append(float(100.0 * _trapz(p[m], f[m]) / total)
                    if total > 0 and np.any(m) else 0.0)
     return out
 
@@ -1318,11 +1319,11 @@ def _psd_pack(f, p, max_pts=800):
 def _psd_band_summary(f, p):
     f = np.asarray(f, dtype=np.float64)
     p = np.asarray(p, dtype=np.float64)
-    total = float(np.trapz(p, f))
+    total = float(_trapz(p, f))
     out = []
     for lo, hi in [(0, 1e3), (1e3, 10e3), (10e3, 100e3), (100e3, 500e3)]:
         m = (f >= lo) & (f <= hi)
-        frac = float(np.trapz(p[m], f[m]) / total * 100.0) if total > 0 and np.any(m) else 0.0
+        frac = float(_trapz(p[m], f[m]) / total * 100.0) if total > 0 and np.any(m) else 0.0
         out.append(frac)
     return out
 
@@ -1364,6 +1365,10 @@ def _psd_payload(path, params):
     for chunk in reader:
         x = chunk.iloc[:, col].to_numpy(dtype=np.float64)
         if len(x) < 4096:
+            continue
+        # 丢弃已有完整段之后的尾部残段，确保不同 PSD 方法按相同长度拼接。
+        # 若文件本身不足一段，则保留这一唯一残段供分析。
+        if len(x) < seg_n and rms_list:
             continue
         xd = vibroacoustic.detrend_demean(x)
         rms_list.append(float(np.sqrt(np.mean(xd ** 2))))

@@ -1,8 +1,14 @@
-FROM python:3.11-slim
+ARG BASE_IMAGE=python:3.11-slim
+FROM ${BASE_IMAGE}
+
+ARG PIP_INDEX_URL=https://pypi.org/simple
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
+    PIP_DEFAULT_TIMEOUT=60 \
+    PIP_RETRIES=5 \
+    PIP_INDEX_URL=${PIP_INDEX_URL} \
     VIBRO_HOST=0.0.0.0 \
     VIBRO_PORT=8000 \
     VIBRO_STATE_DB=/app/runtime/state.db \

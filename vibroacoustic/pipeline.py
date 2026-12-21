@@ -14,6 +14,7 @@ import pandas as pd  # 导入 pandas：用于高效读取大型 CSV
 from scipy import signal as sg  # 导入 scipy.signal：提供 find_peaks、decimate
 
 from . import basic_dsp as bd  # 导入包内 basic_dsp 模块（Welch PSD 等）
+from .compat import trapz  # 兼容 NumPy 1.x/2.x 的梯形积分函数
 from . import denoise as dn  # 导入包内 denoise 模块（去直流/趋势等）
 from . import spectral_enhance as se  # 导入包内 spectral_enhance 模块（包络/倒谱/Kurtogram）
 
@@ -177,7 +178,7 @@ def band_power_summary(f, p):
     # 定义 4 个关注的频带（Hz）
     bands = [(0, 1e3), (1e3, 10e3), (10e3, 100e3), (100e3, 500e3)]
     # 计算全频带总能量（对功率谱做梯形积分）
-    total = np.trapz(p, f)
+    total = trapz(p, f)
     # 打印标题
     print("[频带能量占比]")
     # 逐频带计算能量占比
@@ -185,7 +186,7 @@ def band_power_summary(f, p):
         # 取出落在 [lo, hi] 内的频点掩码
         m = (f >= lo) & (f <= hi)
         # 计算该频带能量占比（总能量为 0 时取 0，避免除零）
-        frac = np.trapz(p[m], f[m]) / total if total > 0 else 0.0
+        frac = trapz(p[m], f[m]) / total if total > 0 else 0.0
         # 打印该频带的能量占比
         print("  %6.0f - %6.0f Hz : %6.2f%%" % (lo, hi, 100 * frac))
 

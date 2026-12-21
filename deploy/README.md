@@ -75,6 +75,21 @@ docker compose up -d --build
 docker compose ps
 ```
 
+Docker Desktop 的账号登录页可以直接跳过，本地构建与运行镜像不需要登录 Docker
+Hub。Compose 已设置固定的英文项目名 `vibroacoustic-platform`，因此仓库即使位于
+中文目录下也可以正常识别。
+
+如果 Docker Hub 或 PyPI 访问不稳定，可在仓库根目录的 `.env` 中覆盖构建源
+（配置项见 `.env.example`）：
+
+```dotenv
+VIBRO_BASE_IMAGE=docker.m.daocloud.io/library/python:3.11-slim
+VIBRO_PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+```
+
+修改后重新执行 `docker compose up -d --build`。首次构建需要下载基础镜像和
+Python 依赖，耗时会明显长于后续增量构建。
+
 默认仅发布到宿主机 `127.0.0.1:8000`，供本机 Nginx/Caddy 反向代理访问。
 实验室内网直接访问时可设置：
 

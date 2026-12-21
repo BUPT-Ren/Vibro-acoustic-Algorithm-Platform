@@ -1,8 +1,13 @@
+name: vibroacoustic-platform
+
 services:
   web:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        BASE_IMAGE: "${VIBRO_BASE_IMAGE:-python:3.11-slim}"
+        PIP_INDEX_URL: "${VIBRO_PIP_INDEX_URL:-https://pypi.org/simple}"
     image: vibroacoustic-web:latest
     init: true
     restart: unless-stopped
