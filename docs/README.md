@@ -18,6 +18,7 @@
 | [接口说明与分析报告](design/interface-and-analysis-report.md) | Python API、参数、输出和真实数据验证结果 |
 | [算法流程图](design/algorithm-flowcharts.md) | 每个公开接口的 Mermaid 流程图 |
 | [算法应用场景速查](design/application-scenarios.md) | 管道与旋转设备场景下的算法选择 |
+| [全栈项目完善过程与阶段总结](design/fullstack-project-evolution.md) | 从算法库到 Web 工作台、批处理、数据库和容器部署的完整演进记录 |
 
 ## 阶段成果
 

@@ -136,6 +136,7 @@ analyze("数据/old_files/放散7/稳压-3KPA.csv", "results")
 - [算法数学推导导航](notes/算法数学推导/README.md)
 - [完整接口说明与分析报告](docs/design/interface-and-analysis-report.md)
 - [算法应用场景速查](docs/design/application-scenarios.md)
+- [全栈项目完善过程与阶段总结](docs/design/fullstack-project-evolution.md)
 - [项目成果与结论汇总](docs/results/project-outcomes.md)
 
 ## 测试与开发
