@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """验证部署配置、健康检查、备份和安全恢复流程。"""
+import base64
 import glob
 import json
 import os
@@ -8,6 +9,7 @@ import sys
 import tempfile
 import threading
 from urllib import request as urlrequest
+from urllib import error as urlerror
 
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -47,6 +49,8 @@ def main():
         os.environ["VIBRO_LOG_LEVEL"] = "WARNING"
         os.environ["VIBRO_HOST"] = "127.0.0.1"
         os.environ["VIBRO_PORT"] = "8123"
+        os.environ["VIBRO_BASIC_AUTH_USER"] = "verify-user"
+        os.environ["VIBRO_BASIC_AUTH_PASSWORD"] = "verify-pass"
 
         # server 会在导入时读取以上环境变量，避免触碰真实运行数据库。
         import server  # noqa: E402
@@ -78,9 +82,24 @@ def main():
             assert headers.get("X-Request-ID")
             assert headers.get("X-Content-Type-Options") == "nosniff"
 
+            try:
+                _request_json(
+                    "http://127.0.0.1:%d/api/catalog" % actual_port
+                )
+                raise AssertionError("未认证请求不应通过")
+            except urlerror.HTTPError as exc:
+                assert exc.code == 401
+                assert "Basic" in (exc.headers.get("WWW-Authenticate") or "")
+
+            auth_header = "Basic " + base64.b64encode(
+                b"verify-user:verify-pass"
+            ).decode("ascii")
             status, headers, _payload = _request_json(
                 "http://127.0.0.1:%d/api/catalog" % actual_port,
-                headers={"X-Request-ID": "deployment-check-001"},
+                headers={
+                    "X-Request-ID": "deployment-check-001",
+                    "Authorization": auth_header,
+                },
             )
             assert status == 200
             assert headers.get("X-Request-ID") == "deployment-check-001"

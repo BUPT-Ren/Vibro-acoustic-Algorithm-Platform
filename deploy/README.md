@@ -90,6 +90,17 @@ VIBRO_PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 修改后重新执行 `docker compose up -d --build`。首次构建需要下载基础镜像和
 Python 依赖，耗时会明显长于后续增量构建。
 
+临时对外演示时，可在 `.env` 中启用访问认证：
+
+```dotenv
+VIBRO_BASIC_AUTH_USER=mentor
+VIBRO_BASIC_AUTH_PASSWORD=change-this-password
+```
+
+启用后除 `/api/health` 外，页面和所有 API 均需要输入账号密码；演示结束应
+删除这两项并重新启动服务。不要把真实企业数据和长期 API Key 暴露在无认证的
+公开链接中。
+
 默认仅发布到宿主机 `127.0.0.1:8000`，供本机 Nginx/Caddy 反向代理访问。
 实验室内网直接访问时可设置：
 

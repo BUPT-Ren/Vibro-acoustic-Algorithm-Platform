@@ -28,6 +28,8 @@ services:
       VIBRO_AI_API_KEY: "${VIBRO_AI_API_KEY:-}"
       VIBRO_AI_BASE_URL: "${VIBRO_AI_BASE_URL:-https://api.deepseek.com/v1}"
       VIBRO_AI_MODEL: "${VIBRO_AI_MODEL:-deepseek-chat}"
+      VIBRO_BASIC_AUTH_USER: "${VIBRO_BASIC_AUTH_USER:-}"
+      VIBRO_BASIC_AUTH_PASSWORD: "${VIBRO_BASIC_AUTH_PASSWORD:-}"
     ports:
       - "${VIBRO_PUBLISH_ADDRESS:-127.0.0.1}:${VIBRO_PUBLISH_PORT:-8000}:8000"
     volumes:

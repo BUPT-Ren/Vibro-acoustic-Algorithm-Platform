@@ -21,6 +21,7 @@
 import argparse
 import base64
 import contextlib
+import hmac
 import importlib
 import io
 import json
@@ -104,6 +105,8 @@ for _d in (UPLOAD_DIR, OUTPUT_DIR, os.path.dirname(STATE_DB_PATH)):
 SERVICE_NAME = "vibroacoustic-web"
 SERVICE_STARTED_AT = time.time()
 CORS_ORIGIN = (os.environ.get("VIBRO_CORS_ORIGIN") or "*").strip() or "*"
+BASIC_AUTH_USER = (os.environ.get("VIBRO_BASIC_AUTH_USER") or "").strip()
+BASIC_AUTH_PASSWORD = (os.environ.get("VIBRO_BASIC_AUTH_PASSWORD") or "").strip()
 
 import vibroacoustic  # noqa: E402
 import vibroacoustic.pipeline  # noqa: E402  # 显式导入，pipeline 不在 __init__ 的平铺列表里
@@ -2070,9 +2073,45 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", 0) or 0)
         return self.rfile.read(length) if length else b""
 
+    def _is_authorized(self, path):
+        """可选的 HTTP Basic Auth；健康检查保留匿名访问供容器探针使用。"""
+        if not BASIC_AUTH_USER or not BASIC_AUTH_PASSWORD:
+            return True
+        if path == "/api/health":
+            return True
+        header = self.headers.get("Authorization", "")
+        if not header.startswith("Basic "):
+            return False
+        try:
+            raw = base64.b64decode(header[6:].strip(), validate=True)
+            username, password = raw.decode("utf-8").split(":", 1)
+        except Exception:
+            return False
+        return (
+            hmac.compare_digest(
+                username.encode("utf-8"), BASIC_AUTH_USER.encode("utf-8")
+            )
+            and hmac.compare_digest(
+                password.encode("utf-8"), BASIC_AUTH_PASSWORD.encode("utf-8")
+            )
+        )
+
+    def _send_unauthorized(self):
+        self.send_response(401)
+        self.send_header(
+            "WWW-Authenticate",
+            'Basic realm="Vibroacoustic Temporary Demo", charset="UTF-8"',
+        )
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
+        if not self._is_authorized(path):
+            return self._send_unauthorized()
         query = parse_qs(parsed.query)
         if path in ("/", "/index.html"):
             return self._serve_file(os.path.join(WEBAPP_ROOT, "static", "index.html"),
@@ -2174,6 +2213,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
+        if not self._is_authorized(parsed.path):
+            return self._send_unauthorized()
         body = self._read_body()
         if parsed.path == "/api/upload":
             return self._handle_upload(body)
@@ -2195,6 +2236,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         parsed = urlparse(self.path)
+        if not self._is_authorized(parsed.path):
+            return self._send_unauthorized()
         if parsed.path.startswith("/api/runs/"):
             try:
                 run_id = int(parsed.path.rsplit("/", 1)[1])
