@@ -1,0 +1,9 @@
+{
+  "sources": [
+    {
+      "id": "field",
+      "name": "现场数据",
+      "path": "/app/data/field"
+    }
+  ]
+}

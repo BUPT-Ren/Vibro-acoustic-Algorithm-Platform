@@ -13,6 +13,7 @@
 | `visualization/` | 对比图、全算法图、流程图、PDF 图册 |
 | `export/` | 向 Origin 可导入的 CSV 导出分析数据 |
 | `experiments/` | Origin 对照、原始数据切片等一次性实验工具 |
+| `deploy/` | Web 服务启停、状态检查、备份与恢复 |
 
 ## 常用命令
 
@@ -59,6 +60,18 @@ node scripts/verification/verify_web_ui_database.js
 
 # Web 后台批处理、多进程与结果缓存验证
 python -m scripts.verification.verify_batch_queue
+
+# 部署运行层、健康检查、备份与恢复验证
+python -m scripts.verification.verify_deployment_runtime
+
+# 本机后台启动、检查并停止 Web 服务
+python -m scripts.deploy.runtime_ctl start
+python -m scripts.deploy.runtime_ctl status
+python -m scripts.deploy.runtime_ctl stop
+
+# 备份 SQLite、上传与输出；恢复前先停止服务
+python -m scripts.deploy.runtime_ctl backup
+python -m scripts.deploy.runtime_ctl restore --backup backups/vibroacoustic_runtime_YYYYMMDD_HHMMSS.zip --force
 
 # CWRU 小样本基线
 python -m scripts.analysis.run_cwru_baseline

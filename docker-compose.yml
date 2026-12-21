@@ -1,0 +1,33 @@
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: vibroacoustic-web:latest
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      VIBRO_HOST: 0.0.0.0
+      VIBRO_PORT: 8000
+      VIBRO_STATE_DB: /app/runtime/state.db
+      VIBRO_UPLOAD_DIR: /app/runtime/uploads
+      VIBRO_OUTPUT_DIR: /app/runtime/outputs
+      VIBRO_RUN_DIR: /app/runtime/run
+      VIBRO_DATA_ROOT: /app/data
+      VIBRO_DATA_SOURCES_FILE: /app/runtime/data_sources.json
+      VIBRO_BATCH_WORKERS: "${VIBRO_BATCH_WORKERS:-2}"
+      VIBRO_MAX_BATCH_FILES: "${VIBRO_MAX_BATCH_FILES:-120}"
+      VIBRO_LOG_FORMAT: "${VIBRO_LOG_FORMAT:-json}"
+      VIBRO_LOG_LEVEL: "${VIBRO_LOG_LEVEL:-INFO}"
+      VIBRO_AI_API_KEY: "${VIBRO_AI_API_KEY:-}"
+      VIBRO_AI_BASE_URL: "${VIBRO_AI_BASE_URL:-https://api.deepseek.com/v1}"
+      VIBRO_AI_MODEL: "${VIBRO_AI_MODEL:-deepseek-chat}"
+    ports:
+      - "${VIBRO_PUBLISH_ADDRESS:-127.0.0.1}:${VIBRO_PUBLISH_PORT:-8000}:8000"
+    volumes:
+      - vibro_runtime:/app/runtime
+      - "${VIBRO_DATA_DIR:-./数据}:/app/data:ro"
+
+volumes:
+  vibro_runtime:

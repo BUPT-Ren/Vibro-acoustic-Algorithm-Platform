@@ -59,6 +59,16 @@ class BatchManager(object):
             self._pool.shutdown(wait=True)
             self._pool = None
 
+    def health(self):
+        """返回工作进程池与活动任务状态，供部署健康检查使用。"""
+        with self._lock:
+            active_jobs = len(self._events)
+        return {
+            "ok": self._pool is not None,
+            "workers": self.max_workers,
+            "active_jobs": active_jobs,
+        }
+
     def _prepare(self, items, params):
         tasks = []
         fingerprint = []

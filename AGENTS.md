@@ -7,6 +7,7 @@
 
 - 核心算法：`vibroacoustic/` Python 包，9 个子模块；Web 算法目录当前收录 43 个入口，核心依赖仅 numpy/scipy。
 - Web 前端：`webapp/`，标准库 `http.server` 后端 + SQLite 状态库 + 深色仪表盘前端，零第三方 Web 框架。
+- 部署运行：`Dockerfile`、`docker-compose.yml`、`deploy/` 与 `scripts/deploy/`，提供健康检查、结构化日志和备份恢复。
 - 文档：仓库根目录的 Markdown 文档与 `notes/` 下的数学推导。
 - 辅助脚本：`scripts/` 按分析、验证、可视化、导出和实验分类；根目录只保留
   `setup.py` 作为包构建入口。
@@ -16,6 +17,7 @@
 ## 2. 环境
 
 - Python 3.7.6（本机 `D:\software\Python37\python.exe`）。
+- 容器运行使用 `python:3.11-slim`，需要本机安装 Docker 与 Docker Compose。
 - 必需：numpy、scipy。
 - 可选：pandas、matplotlib、PyWavelets(pywt)、EMD-signal(PyEMD)、vmdpy。
 - 前端：无需安装依赖；`app.js` 用本机 Node 做语法检查。
@@ -78,11 +80,23 @@ python webapp/server.py
 浏览器打开 http://127.0.0.1:8000，冒烟检查：
 `GET /api/catalog` 应返回 43 个算法入口；`POST /api/run` 应能跑通一个合成信号算法。
 
+部署运行层：
+
+```powershell
+python -m scripts.verification.verify_deployment_runtime
+python -m scripts.deploy.runtime_ctl start
+python -m scripts.deploy.runtime_ctl status
+python -m scripts.deploy.runtime_ctl stop
+```
+
+`GET /api/health` 应返回 HTTP 200 且 `ok=true`。
+
 ## 5. 代码约定
 
 - 核心算法文件只依赖 numpy/scipy；PyWavelets/PyEMD/vmdpy 等可选依赖在函数内延迟导入。
 - 独立命令统一放在 `scripts/<类别>/`，通过 `python -m scripts.<类别>.<模块>` 运行；
   不在仓库根目录新增一次性 Python 脚本。
+- 部署相关文档放在 `deploy/`，运行控制命令统一放入 `scripts/deploy/`。
 - 注释与 docstring 使用中文，说明“输入 / 输出 / 原理”。
 - 新增或修改算法接口时，需同步更新：
   1. `vibroacoustic/__init__.py` 的平铺导出；

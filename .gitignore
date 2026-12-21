@@ -17,6 +17,7 @@ webapp/data_sources.local.json
 
 # 临时与系统文件
 tmp/
+backups/
 周一汇报/
 *.log
 .env

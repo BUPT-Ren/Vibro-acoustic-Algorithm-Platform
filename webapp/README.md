@@ -19,12 +19,26 @@ python webapp/server.py
 python webapp/server.py 9000
 ```
 
+也可以配置默认监听地址并后台启动：
+
+```powershell
+$env:VIBRO_HOST = "127.0.0.1"
+$env:VIBRO_PORT = "8000"
+python -m scripts.deploy.runtime_ctl start
+python -m scripts.deploy.runtime_ctl status
+python -m scripts.deploy.runtime_ctl stop
+```
+
+服务器 Docker Compose、反向代理、日志、备份与恢复见
+[部署与运维](../deploy/README.md)。
+
 ## 原理
 
 后端只用 Python 标准库 `http.server`，没有 Flask/FastAPI 依赖，避免额外安装；算法内核复用已装好的 `vibroacoustic`（numpy/scipy），CSV 读取复用 `vibroacoustic.pipeline`（需要 pandas）。
 
 接口：
 
+- `GET /api/health` 健康检查（数据库、批处理工作进程、上传/输出目录与缓存状态）
 - `GET /api/catalog` 算法目录（分组、参数、结果类型）
 - `GET /api/presets` 合成信号预设
 - `GET /api/datasets` 已登记数据源中的 CSV/TXT 文件列表（批量对比界面只展示 CSV）
@@ -41,6 +55,9 @@ python webapp/server.py 9000
 - `GET /api/runs` 查询算法、PSD 和 AI 运行记录
 - `GET /api/batch/jobs`、`GET /api/batch/jobs/<id>` 查询批量任务及逐文件状态
 - `GET /api/db/status` 返回 SQLite 数据库路径和各表记录数
+
+所有 JSON 响应都带有 `X-Request-ID`。5xx 错误会在响应中返回 `error_id` 并写入
+结构化日志，便于根据编号追踪服务端异常。
 
 ## 状态数据库
 
@@ -65,6 +82,25 @@ python webapp/server.py 9000
 
 可运行 `python -m scripts.verification.verify_batch_queue` 在临时数据库中验证
 后台队列、多进程计算、缓存命中和服务重启恢复。
+
+## 部署运行
+
+服务默认监听 `127.0.0.1:8000`，支持以下环境变量：
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `VIBRO_HOST` | `127.0.0.1` | 监听地址；容器内为 `0.0.0.0` |
+| `VIBRO_PORT` | `8000` | 监听端口 |
+| `VIBRO_STATE_DB` | `webapp/data/state.db` | SQLite 数据库 |
+| `VIBRO_UPLOAD_DIR` | `webapp/uploads` | 上传目录 |
+| `VIBRO_OUTPUT_DIR` | `webapp/outputs` | 结果输出目录 |
+| `VIBRO_RUN_DIR` | `webapp/data/run` | 后台运行 PID 与日志目录 |
+| `VIBRO_DATA_ROOT` | `数据/` | 默认本地数据目录 |
+| `VIBRO_LOG_FORMAT` | `text` | 日志格式：`text` 或 `json` |
+| `VIBRO_LOG_LEVEL` | `INFO` | 日志级别 |
+
+容器方式在仓库根目录执行 `docker compose up -d --build`；默认使用命名卷保存运行
+数据并记录 JSON 日志。完整部署步骤见 [部署与运维](../deploy/README.md)。
 
 ## 普通算法工作区
 
@@ -224,12 +260,14 @@ VIBRO_AI_MODEL=deepseek-chat
 python -m compileall -q vibroacoustic webapp
 python -c "import vibroacoustic"
 node --check webapp/static/app.js
+python -m scripts.verification.verify_deployment_runtime
 ```
 
 启动后端后可快速检查算法目录：
 
 ```powershell
 (Invoke-RestMethod http://127.0.0.1:8000/api/catalog).algorithms.Count
+Invoke-RestMethod http://127.0.0.1:8000/api/health | ConvertTo-Json -Depth 6
 ```
 
 当前应返回 `43`。浏览器冒烟测试还应检查：算法运行、PSD 出图、批量对比、AI 状态接口和 `.env` 未进入 Git。

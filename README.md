@@ -11,6 +11,7 @@
 - 批量对比：任意本地 CSV、按标签分组、后台多进程任务、进度查询、结果缓存、PSD、倒谱、包络谱、特征表和 CSV 导出。
 - AI 结果解读：支持简洁解读、技术评审、异常排查三种风格。
 - 统一预处理：不处理、仅去均值、去均值 + 线性趋势。
+- 部署运行：环境配置、`/api/health` 健康检查、结构化日志、Docker Compose、Nginx/Caddy 示例和备份恢复脚本。
 
 ## 快速启动 Web
 
@@ -37,6 +38,17 @@ http://127.0.0.1:8000
 ```powershell
 python webapp\server.py 9000
 ```
+
+也可以使用部署脚本后台运行：
+
+```powershell
+python -m scripts.deploy.runtime_ctl start
+python -m scripts.deploy.runtime_ctl status
+python -m scripts.deploy.runtime_ctl stop
+```
+
+健康检查地址为 `GET /api/health`。Docker Compose、反向代理、环境变量和备份恢复说明见
+[部署与运维](deploy/README.md)。
 
 Web 后端只使用 Python 标准库 `http.server`，不需要额外安装 Flask/FastAPI。
 
@@ -94,6 +106,8 @@ analyze("数据/old_files/放散7/稳压-3KPA.csv", "results")
 | `vibroacoustic/` | 核心算法包及 CSV 流水线 |
 | `webapp/` | Web 后端、算法目录和前端三件套 |
 | `scripts/` | 按分析、验证、可视化、导出和实验分类的辅助脚本 |
+| `deploy/` | Nginx/Caddy 示例与服务器部署运维说明 |
+| `Dockerfile`、`docker-compose.yml` | 容器镜像与一键编排配置 |
 | `docs/` | 调研、设计、应用场景和阶段成果文档 |
 | `notes/算法数学推导/` | 算法公式与推导文档 |
 | `数据/` | 原始数据，体积大，不进入 Git |
@@ -116,6 +130,7 @@ analyze("数据/old_files/放散7/稳压-3KPA.csv", "results")
 
 - [项目文档导航](docs/README.md)
 - [Web 前端说明](webapp/README.md)
+- [服务器部署与运维](deploy/README.md)
 - [算法包模块说明](vibroacoustic/README.md)
 - [辅助脚本目录与命令](scripts/README.md)
 - [算法数学推导导航](notes/算法数学推导/README.md)
@@ -131,6 +146,7 @@ analyze("数据/old_files/放散7/稳压-3KPA.csv", "results")
 python -m compileall -q vibroacoustic webapp
 python -c "import vibroacoustic"
 node --check webapp/static/app.js
+python -m scripts.verification.verify_deployment_runtime
 ```
 
 具体算法自测、真实数据验证、Git 提交规范和前端冒烟测试要求见 [AGENTS.md](AGENTS.md)。

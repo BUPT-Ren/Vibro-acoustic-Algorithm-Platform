@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""vibroacoustic 算法的本地 Web 服务（零第三方 Web 框架依赖）。
+"""vibroacoustic 算法的 Web 服务（零第三方 Web 框架依赖）。
 
 用 Python 标准库 http.server 提供：
 - GET  /                 前端页面
 - GET  /static/...       静态资源
+- GET  /api/health       服务、数据库、工作进程与存储健康状态
 - GET  /api/catalog      算法目录
 - GET  /api/presets      合成信号预设
 - GET  /api/datasets     本地 CSV 数据集列表
@@ -15,13 +16,16 @@
 启动：
     python webapp/server.py            # 默认 http://127.0.0.1:8000
     python webapp/server.py 9000       # 指定端口
+    VIBRO_HOST=0.0.0.0 python webapp/server.py  # 监听所有网卡
 """
+import argparse
 import base64
 import contextlib
 import importlib
 import io
 import json
 import os
+import signal
 import sys
 import threading
 import time
@@ -50,6 +54,8 @@ if REPO_ROOT not in sys.path:
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+import runtime_support  # noqa: E402
+
 
 def _load_local_env():
     """读取项目根目录 .env；已有环境变量优先。"""
@@ -69,21 +75,35 @@ def _load_local_env():
 
 
 _load_local_env()
+runtime_support.configure_logging()
 
-DATA_ROOT = os.path.join(REPO_ROOT, "数据")
+
+def _env_path(name, default):
+    """读取目录或文件环境变量；相对路径按当前工作目录展开为绝对路径。"""
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return os.path.abspath(default)
+    return os.path.abspath(os.path.expandvars(os.path.expanduser(raw)))
+
+
+DATA_ROOT = _env_path("VIBRO_DATA_ROOT", os.path.join(REPO_ROOT, "数据"))
 WEBAPP_ROOT = HERE
-UPLOAD_DIR = os.path.join(WEBAPP_ROOT, "uploads")
-OUTPUT_DIR = os.path.join(WEBAPP_ROOT, "outputs")
-DATA_SOURCE_CONFIG = os.environ.get(
+UPLOAD_DIR = _env_path("VIBRO_UPLOAD_DIR", os.path.join(WEBAPP_ROOT, "uploads"))
+OUTPUT_DIR = _env_path("VIBRO_OUTPUT_DIR", os.path.join(WEBAPP_ROOT, "outputs"))
+DATA_SOURCE_CONFIG = _env_path(
     "VIBRO_DATA_SOURCES_FILE",
     os.path.join(WEBAPP_ROOT, "data_sources.local.json"),
 )
-STATE_DB_PATH = os.environ.get(
+STATE_DB_PATH = _env_path(
     "VIBRO_STATE_DB",
     os.path.join(WEBAPP_ROOT, "data", "state.db"),
 )
-for _d in (UPLOAD_DIR, OUTPUT_DIR):
+for _d in (UPLOAD_DIR, OUTPUT_DIR, os.path.dirname(STATE_DB_PATH)):
     os.makedirs(_d, exist_ok=True)
+
+SERVICE_NAME = "vibroacoustic-web"
+SERVICE_STARTED_AT = time.time()
+CORS_ORIGIN = (os.environ.get("VIBRO_CORS_ORIGIN") or "*").strip() or "*"
 
 import vibroacoustic  # noqa: E402
 import vibroacoustic.pipeline  # noqa: E402  # 显式导入，pipeline 不在 __init__ 的平铺列表里
@@ -104,11 +124,15 @@ except ValueError:
 
 
 def _db_call(fn, *args, **kwargs):
-    """数据库故障不应阻断算法计算；失败时写日志并返回 None。"""
+    """数据库故障不应阻断算法计算；失败时写结构化日志并返回 None。"""
     try:
         return fn(*args, **kwargs)
     except Exception:
-        sys.stderr.write("[state-db] %s\n" % traceback.format_exc(limit=4))
+        runtime_support.log_event(
+            "ERROR",
+            "state_db_error",
+            detail=traceback.format_exc(limit=8),
+        )
         return None
 
 
@@ -130,6 +154,55 @@ def _get_batch_manager():
                 output_dir=os.path.join(OUTPUT_DIR, "batch_jobs"),
             )
     return _BATCH_MANAGER
+
+
+def _health_payload(listener=None):
+    """汇总服务、数据库、批处理工作进程和关键存储的健康状态。"""
+    database = _db_call(state_db.health)
+    if database is None:
+        database = {"ok": False}
+    try:
+        workers = _get_batch_manager().health()
+    except Exception as exc:
+        workers = {"ok": False, "error": str(exc)}
+    storage = {
+        "uploads": {
+            "writable": runtime_support.directory_writable(UPLOAD_DIR)
+        },
+        "outputs": {
+            "writable": runtime_support.directory_writable(OUTPUT_DIR)
+        },
+    }
+    checks = [
+        bool(database.get("ok")),
+        bool(workers.get("ok")),
+        storage["uploads"]["writable"],
+        storage["outputs"]["writable"],
+    ]
+    healthy = all(checks)
+    if listener is None:
+        host, port = "", 0
+    elif isinstance(listener, (tuple, list)) and len(listener) >= 2:
+        host, port = str(listener[0]), int(listener[1])
+    else:
+        host, port = str(listener), 0
+    return {
+        "ok": healthy,
+        "status": "ok" if healthy else "degraded",
+        "service": SERVICE_NAME,
+        "version": getattr(vibroacoustic, "__version__", "0.1.0"),
+        "time": runtime_support.utc_now(),
+        "uptime_s": round(time.time() - SERVICE_STARTED_AT, 3),
+        "pid": os.getpid(),
+        "listener": {"host": host, "port": port},
+        "database": database,
+        "batch_workers": workers,
+        "storage": storage,
+        "data_sources": {
+            "count": len(DATA_SOURCES),
+            "local_root_available": os.path.isdir(DATA_ROOT),
+        },
+    }
 
 
 AI_BASE_PROMPT = """你是一名有现场经验的声振信号分析工程师，正在和同事讨论刚跑出的结果。
@@ -1868,17 +1941,114 @@ def _format_result(entry, raw, extra, x_in):
 # HTTP 处理
 # --------------------------------------------------------------------------- #
 class Handler(BaseHTTPRequestHandler):
-    server_version = "vibroacoustic-web/1.0"
+    server_version = "vibroacoustic-web/1.1"
+
+    def parse_request(self):
+        ok = BaseHTTPRequestHandler.parse_request(self)
+        if ok:
+            self._request_started = time.perf_counter()
+            self.request_id = runtime_support.make_request_id(
+                self.headers.get("X-Request-ID")
+            )
+        return ok
+
+    def handle_one_request(self):
+        try:
+            return BaseHTTPRequestHandler.handle_one_request(self)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            runtime_support.log_event(
+                "WARNING",
+                "client_disconnected",
+                request_id=getattr(self, "request_id", ""),
+                path=getattr(self, "path", ""),
+            )
+            self.close_connection = True
+        except Exception:
+            request_id = getattr(
+                self, "request_id", runtime_support.make_request_id()
+            )
+            runtime_support.log_event(
+                "ERROR",
+                "unhandled_request_error",
+                request_id=request_id,
+                method=getattr(self, "command", ""),
+                path=getattr(self, "path", ""),
+                detail=traceback.format_exc(limit=8),
+            )
+            try:
+                self._send_json({
+                    "ok": False,
+                    "error": "服务器内部错误",
+                    "error_id": request_id,
+                }, 500)
+            except Exception:
+                pass
+            self.close_connection = True
+
+    def log_request(self, code="-", size="-"):
+        try:
+            status = int(code)
+        except (TypeError, ValueError):
+            status = 0
+        started = getattr(self, "_request_started", None)
+        runtime_support.log_event(
+            "WARNING" if status >= 400 else "INFO",
+            "http_request",
+            request_id=getattr(self, "request_id", ""),
+            client=self.client_address[0] if self.client_address else "",
+            method=getattr(self, "command", ""),
+            path=getattr(self, "path", ""),
+            status=status,
+            bytes=size,
+            duration_ms=round((time.perf_counter() - started) * 1000.0, 2)
+            if started is not None else None,
+        )
+
+    def log_error(self, fmt, *args):
+        runtime_support.log_event(
+            "WARNING",
+            "http_protocol_error",
+            request_id=getattr(self, "request_id", ""),
+            message=fmt % args,
+        )
 
     def log_message(self, fmt, *args):
-        sys.stderr.write("[%s] %s\n" % (self.log_date_time_string(), fmt % args))
+        runtime_support.log_event(
+            "DEBUG",
+            "http_message",
+            request_id=getattr(self, "request_id", ""),
+            message=fmt % args,
+        )
 
     def _send_json(self, obj, status=200):
+        if status >= 500 and isinstance(obj, dict):
+            obj = dict(obj)
+            detail = obj.pop("detail", None)
+            error_id = obj.get("error_id") or getattr(
+                self, "request_id", runtime_support.make_request_id()
+            )
+            obj["error_id"] = error_id
+            runtime_support.log_event(
+                "ERROR",
+                "http_server_error",
+                request_id=error_id,
+                method=getattr(self, "command", ""),
+                path=getattr(self, "path", ""),
+                status=status,
+                error=obj.get("error") or "",
+                detail=detail,
+            )
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        request_id = getattr(
+            self, "request_id", runtime_support.make_request_id()
+        )
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Origin", CORS_ORIGIN)
+        self.send_header("X-Request-ID", request_id)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
 
@@ -1886,6 +2056,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
         self.end_headers()
         self.wfile.write(data)
@@ -1910,6 +2081,9 @@ class Handler(BaseHTTPRequestHandler):
                 else "text/css; charset=utf-8" if rel.endswith(".css") \
                 else "application/octet-stream"
             return self._serve_file(fpath, ctype)
+        if path == "/api/health":
+            payload = _health_payload(self.server.server_address)
+            return self._send_json(payload, 200 if payload["ok"] else 503)
         if path == "/api/catalog":
             return self._send_json({"groups": GROUPS, "algorithms": ALGORITHMS, "briefs": BRIEFS})
         if path == "/api/presets":
@@ -2389,19 +2563,126 @@ def _list_datasets():
     return out[:5000]
 
 
-def main():
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
+def create_server(host="127.0.0.1", port=8000):
+    """创建已配置数据库和批处理工作进程的 HTTP 服务实例。"""
     _db_call(state_db.sync_datasets, _list_datasets())
     _get_batch_manager()
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    print("vibroacoustic web 已启动： http://127.0.0.1:%d  （Ctrl+C 停止）" % port)
+    server = ThreadingHTTPServer((host, int(port)), Handler)
+    server.daemon_threads = True
+    return server
+
+
+def _parse_bind_config(argv=None):
+    """解析监听地址；命令行端口兼容旧用法，环境变量提供默认值。"""
+    host_default = (os.environ.get("VIBRO_HOST") or "127.0.0.1").strip()
+    port_default = runtime_support.env_int(
+        "VIBRO_PORT", 8000, minimum=1, maximum=65535
+    )
+    parser = argparse.ArgumentParser(
+        description="启动 vibroacoustic Web 服务"
+    )
+    parser.add_argument(
+        "legacy_port", nargs="?", type=int,
+        help="兼容旧用法的端口号，例如 python webapp/server.py 9000",
+    )
+    parser.add_argument(
+        "--host", default=None,
+        help="监听地址，默认读取 VIBRO_HOST 或 127.0.0.1",
+    )
+    parser.add_argument(
+        "--port", type=int, default=None,
+        help="监听端口，默认读取 VIBRO_PORT 或 8000",
+    )
+    args = parser.parse_args(argv)
+    if args.legacy_port is not None and args.port is not None:
+        parser.error("位置参数端口与 --port 不能同时使用")
+    port = (
+        args.port if args.port is not None else
+        args.legacy_port if args.legacy_port is not None else
+        port_default
+    )
+    if port < 1 or port > 65535:
+        parser.error("端口必须在 1–65535 之间")
+    host = (args.host or host_default or "127.0.0.1").strip()
+    return host, int(port)
+
+
+def main(argv=None):
     try:
-        server.serve_forever()
+        host, port = _parse_bind_config(argv)
+    except SystemExit:
+        raise
+    except Exception:
+        runtime_support.log_event(
+            "ERROR",
+            "service_config_error",
+            detail=traceback.format_exc(limit=8),
+        )
+        raise
+    try:
+        server = create_server(host, port)
+    except Exception:
+        runtime_support.log_event(
+            "ERROR",
+            "service_start_failed",
+            host=host,
+            port=port,
+            detail=traceback.format_exc(limit=8),
+        )
+        raise
+
+    stop_event = threading.Event()
+
+    def _handle_stop(signum, frame):
+        runtime_support.log_event(
+            "INFO", "service_stop_signal", signal=int(signum)
+        )
+        stop_event.set()
+
+    for signal_name in ("SIGINT", "SIGTERM"):
+        signum = getattr(signal, signal_name, None)
+        if signum is None:
+            continue
+        try:
+            signal.signal(signum, _handle_stop)
+        except (OSError, ValueError):
+            pass
+
+    service_thread = threading.Thread(
+        target=server.serve_forever,
+        kwargs={"poll_interval": 0.25},
+        name="vibroacoustic-http",
+        daemon=True,
+    )
+    service_thread.start()
+    runtime_support.log_event(
+        "INFO",
+        "service_started",
+        host=host,
+        port=port,
+        pid=os.getpid(),
+        database=STATE_DB_PATH,
+        uploads=UPLOAD_DIR,
+        outputs=OUTPUT_DIR,
+        batch_workers=_BATCH_MANAGER.max_workers if _BATCH_MANAGER else 0,
+    )
+    print(
+        "vibroacoustic web 已启动： http://%s:%d  （Ctrl+C 停止）" % (host, port),
+        flush=True,
+    )
+    try:
+        while service_thread.is_alive() and not stop_event.wait(0.5):
+            pass
     except KeyboardInterrupt:
-        print("\n已停止。")
+        stop_event.set()
     finally:
+        runtime_support.log_event("INFO", "service_stopping")
+        server.shutdown()
+        service_thread.join(timeout=5)
+        server.server_close()
         if _BATCH_MANAGER is not None:
             _BATCH_MANAGER.shutdown()
+        runtime_support.log_event("INFO", "service_stopped")
 
 
 if __name__ == "__main__":

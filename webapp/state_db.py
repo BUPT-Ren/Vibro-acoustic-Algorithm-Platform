@@ -607,3 +607,31 @@ def status():
         return {"path": DB_PATH, "tables": counts}
     finally:
         connection.close()
+
+
+def health():
+    """轻量数据库探针，返回数据库大小和结果缓存占用。"""
+    init_db()
+    connection = _connect()
+    try:
+        connection.execute("SELECT 1").fetchone()
+        cache_entries = 0
+        cache_bytes = 0
+        try:
+            row = connection.execute("""
+                SELECT COUNT(*) AS entries,
+                       COALESCE(SUM(payload_size), 0) AS bytes
+                FROM result_cache
+            """).fetchone()
+            cache_entries = int(row["entries"])
+            cache_bytes = int(row["bytes"])
+        except sqlite3.Error:
+            pass
+        return {
+            "ok": True,
+            "size_bytes": os.path.getsize(DB_PATH) if os.path.isfile(DB_PATH) else 0,
+            "result_cache_entries": cache_entries,
+            "result_cache_bytes": cache_bytes,
+        }
+    finally:
+        connection.close()
