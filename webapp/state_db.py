@@ -147,6 +147,16 @@ def init_db():
             );
             CREATE INDEX IF NOT EXISTS idx_batch_items_job
                 ON batch_items(job_id, item_index);
+
+            CREATE TABLE IF NOT EXISTS result_cache (
+                cache_key TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                params_json TEXT,
+                result_path TEXT NOT NULL,
+                payload_size INTEGER,
+                created_at TEXT NOT NULL,
+                last_used_at TEXT NOT NULL
+            );
         """)
         connection.commit()
     finally:
@@ -500,6 +510,88 @@ def get_batch_job(job_id):
         connection.close()
 
 
+def mark_interrupted_jobs():
+    """服务启动时标记上次进程异常中断的批量任务。"""
+    now = _now()
+    connection = _connect()
+    try:
+        connection.execute("""
+            UPDATE batch_jobs SET
+                status='failed',
+                error_message='服务重启，任务未完成',
+                finished_at=?
+            WHERE status IN ('queued', 'running')
+        """, (now,))
+        connection.execute("""
+            UPDATE batch_items SET
+                status='failed',
+                error_message='服务重启，任务未完成',
+                updated_at=?
+            WHERE status IN ('queued', 'running')
+        """, (now,))
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def get_result_cache(cache_key):
+    """获取有效的结果缓存记录。"""
+    connection = _connect()
+    try:
+        row = connection.execute(
+            "SELECT * FROM result_cache WHERE cache_key = ?", (cache_key,)
+        ).fetchone()
+        if row is None:
+            return None
+        if not os.path.isfile(row["result_path"]):
+            connection.execute(
+                "DELETE FROM result_cache WHERE cache_key = ?", (cache_key,)
+            )
+            connection.commit()
+            return None
+        connection.execute(
+            "UPDATE result_cache SET last_used_at = ? WHERE cache_key = ?",
+            (_now(), cache_key),
+        )
+        connection.commit()
+        return {
+            "cache_key": row["cache_key"],
+            "kind": row["kind"],
+            "params": _loads(row["params_json"]),
+            "result_path": row["result_path"],
+            "payload_size": row["payload_size"],
+            "created_at": row["created_at"],
+            "last_used_at": _now(),
+        }
+    finally:
+        connection.close()
+
+
+def put_result_cache(cache_key, kind, params, result_path, payload_size=None):
+    now = _now()
+    connection = _connect()
+    try:
+        connection.execute("""
+            INSERT INTO result_cache (
+                cache_key, kind, params_json, result_path, payload_size,
+                created_at, last_used_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(cache_key) DO UPDATE SET
+                kind=excluded.kind,
+                params_json=excluded.params_json,
+                result_path=excluded.result_path,
+                payload_size=excluded.payload_size,
+                last_used_at=excluded.last_used_at
+        """, (
+            cache_key, kind, _dumps(params), result_path,
+            int(payload_size) if payload_size is not None else None,
+            now, now,
+        ))
+        connection.commit()
+    finally:
+        connection.close()
+
+
 def status():
     init_db()
     connection = _connect()
@@ -507,7 +599,7 @@ def status():
         counts = {}
         for table in (
             "datasets", "param_presets", "analysis_runs",
-            "batch_jobs", "batch_items",
+            "batch_jobs", "batch_items", "result_cache",
         ):
             counts[table] = connection.execute(
                 "SELECT COUNT(*) AS n FROM %s" % table

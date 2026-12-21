@@ -32,7 +32,8 @@ python webapp/server.py 9000
 - `POST /api/preview` 物化信号并返回降采样波形
 - `POST /api/run` 执行算法，返回 JSON（摘要 + 可绘制数据）
 - `GET /api/batch/files` 默认载入的放散7 标注文件（正常 / 泄漏）
-- `POST /api/batch` 分析任意本地 CSV 列表，返回逐文件指标、对比摘要、图表数据与单阈值分类器
+- `POST /api/batch/jobs` 创建后台批量任务并立即返回 `job_id`；`GET /api/batch/jobs/<id>` 查询进度；`GET /api/batch/jobs/<id>/result` 获取最终结果
+- `POST /api/batch` 兼容旧调用方式：内部同样使用后台任务和结果缓存，但等待完成后直接返回结果
 - `POST /api/psd` 计算单边 PSD（Welch / 周期图 / 多窗谱 / Burg），支持 AIN1/AIN2、分段聚合与爆发段筛选
 - `GET /api/ai/status` 返回 AI 是否已配置、当前模型与服务地址
 - `POST /api/ai/analyze` 把当前结果的结构化摘要发送给 AI，并返回中文解读
@@ -54,8 +55,16 @@ python webapp/server.py 9000
 - `analysis_runs`：算法、PSD、AI 调用记录和运行状态；
 - `batch_jobs`：批量任务总体状态、进度和参数；
 - `batch_items`：批量任务中每个文件的状态、标签和指标。
+- `result_cache`：按文件指纹和参数生成的批处理结果缓存索引。
 
 数据库目录已加入 `.gitignore`，运行数据不会提交到 Git。
+
+批量任务默认由后台线程调度，并使用独立工作进程并行计算多个文件；工作进程数量由
+`VIBRO_BATCH_WORKERS` 控制，默认 2。相同文件内容、标签和参数会命中结果缓存，
+重复任务可快速返回。页面刷新后会继续查询并显示尚未完成的任务。
+
+可运行 `python -m scripts.verification.verify_batch_queue` 在临时数据库中验证
+后台队列、多进程计算、缓存命中和服务重启恢复。
 
 ## 普通算法工作区
 

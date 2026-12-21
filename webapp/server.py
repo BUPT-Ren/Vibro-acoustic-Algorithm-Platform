@@ -23,6 +23,7 @@ import io
 import json
 import os
 import sys
+import threading
 import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -89,6 +90,7 @@ import vibroacoustic.pipeline  # noqa: E402  # 显式导入，pipeline 不在 __
 from vibroacoustic.features import FEATURE_NAMES, extract_features  # noqa: E402
 from catalog import ALGORITHMS, GROUPS, BRIEFS, by_id  # noqa: E402
 import state_db  # noqa: E402
+import batch_service  # noqa: E402
 
 state_db.configure(STATE_DB_PATH)
 
@@ -108,6 +110,26 @@ def _db_call(fn, *args, **kwargs):
     except Exception:
         sys.stderr.write("[state-db] %s\n" % traceback.format_exc(limit=4))
         return None
+
+
+_BATCH_MANAGER = None
+_BATCH_MANAGER_LOCK = threading.Lock()
+
+
+def _get_batch_manager():
+    """惰性创建批处理管理器；多线程 HTTP 服务共享同一进程池。"""
+    global _BATCH_MANAGER
+    if _BATCH_MANAGER is not None:
+        return _BATCH_MANAGER
+    with _BATCH_MANAGER_LOCK:
+        if _BATCH_MANAGER is None:
+            _BATCH_MANAGER = batch_service.BatchManager(
+                build_payload_fn=_build_batch_payload_from_results,
+                resolve_fn=_resolve_dataset,
+                display_fn=_dataset_display_path,
+                output_dir=os.path.join(OUTPUT_DIR, "batch_jobs"),
+            )
+    return _BATCH_MANAGER
 
 
 AI_BASE_PROMPT = """你是一名有现场经验的声振信号分析工程师，正在和同事讨论刚跑出的结果。
@@ -880,10 +902,6 @@ def _batch_payload(file_items, params, progress_cb=None):
     curve_items = []
     rms_items = []
     settings = None
-    psd_method = params.get("psd_method") or "welch"
-    if psd_method not in PSD_METHOD_LABELS:
-        psd_method = "welch"
-    psd_method_label = PSD_METHOD_LABELS[psd_method]
     for item_index, item in enumerate(file_items):
         item_started = time.perf_counter()
         rel = item.get("path")
@@ -913,6 +931,30 @@ def _batch_payload(file_items, params, progress_cb=None):
                 )
             raise
 
+
+    return _build_batch_payload(rows, curve_items, rms_items, settings, params)
+
+
+def _build_batch_payload_from_results(results, params):
+    """把多进程/缓存得到的单文件结果组装为前端批量响应。"""
+    results = sorted(results, key=lambda item: item.get("index", 0))
+    rows = [item["row"] for item in results]
+    curve_items = [{
+        "label": item["label"],
+        "curves": item["curves"],
+    } for item in results]
+    rms_items = [item["rms_item"] for item in results]
+    settings = results[-1]["settings"] if results else None
+    return _build_batch_payload(rows, curve_items, rms_items, settings, params)
+
+
+def _build_batch_payload(rows, curve_items, rms_items, settings, params):
+    params = dict(params)
+    params["channel"] = "AIN1"
+    psd_method = params.get("psd_method") or "welch"
+    if psd_method not in PSD_METHOD_LABELS:
+        psd_method = "welch"
+    psd_method_label = PSD_METHOD_LABELS[psd_method]
     labels = sorted(set(r["label"] for r in rows), key=_label_order)
     metric_keys = [k for k, _ in BATCH_COLUMNS
                    if k not in ("file", "label", "fs", "n")]
@@ -1905,6 +1947,23 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": True,
                 "jobs": _db_call(state_db.list_batch_jobs, limit) or [],
             })
+        if path.startswith("/api/batch/jobs/") and path.endswith("/result"):
+            prefix = "/api/batch/jobs/"
+            suffix = "/result"
+            try:
+                job_id = int(path[len(prefix):-len(suffix)])
+            except ValueError:
+                return self._send_json({"ok": False, "error": "非法任务 ID"}, 400)
+            job, payload = _get_batch_manager().get_result(job_id)
+            if job is None:
+                return self._send_json({"ok": False, "error": "任务不存在"}, 404)
+            if payload is None:
+                return self._send_json({
+                    "ok": False,
+                    "error": "任务尚未完成",
+                    "job": job,
+                }, 409)
+            return self._send_json(payload)
         if path.startswith("/api/batch/jobs/"):
             try:
                 job_id = int(path.rsplit("/", 1)[1])
@@ -1943,6 +2002,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_preview(body)
         if parsed.path == "/api/batch":
             return self._handle_batch(body)
+        if parsed.path == "/api/batch/jobs":
+            return self._handle_batch_job_start(body)
         if parsed.path == "/api/psd":
             return self._handle_psd(body)
         if parsed.path == "/api/ai/analyze":
@@ -2018,99 +2079,50 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             return self._send_json({"ok": False, "error": str(exc)}, 500)
 
-    def _handle_batch(self, body):
-        job_id = None
-        started_at = time.perf_counter()
+    def _parse_batch_request(self, body):
+        req = json.loads(body.decode("utf-8")) if body else {}
+        params = req.get("params") or {}
+        items = req.get("files")
+        if not items:
+            items = [{"path": p, "label": l} for l, p in BATCH_FILES]
+        if len(items) > MAX_BATCH_FILES:
+            raise ValueError("一次最多 %d 个文件" % MAX_BATCH_FILES)
+        return items, params, req.get("name") or "批量对比"
+
+    def _handle_batch_job_start(self, body):
         try:
-            req = json.loads(body.decode("utf-8")) if body else {}
-            params = req.get("params") or {}
-            items = req.get("files")
-            if not items:
-                items = [{"path": p, "label": l} for l, p in BATCH_FILES]
-            if len(items) > MAX_BATCH_FILES:
-                return self._send_json({
-                    "ok": False,
-                    "error": "一次最多 %d 个文件" % MAX_BATCH_FILES,
-                }, 400)
-            db_items = []
-            for item in items:
-                entry = dict(item)
-                entry["display_path"] = _dataset_display_path(entry.get("path"))
-                db_items.append(entry)
-            job_id = _db_call(
-                state_db.create_batch_job,
-                db_items,
-                params,
-                req.get("name") or "批量对比",
-            )
-            if job_id is not None:
-                _db_call(
-                    state_db.update_batch_job,
-                    job_id,
-                    status="running",
-                    started=True,
-                )
+            items, params, name = self._parse_batch_request(body)
+            job_id = _get_batch_manager().submit(items, params, name)
+            return self._send_json({
+                "ok": True,
+                "job_id": job_id,
+                "status": "queued",
+                "poll_url": "/api/batch/jobs/%d" % job_id,
+            }, 202)
+        except ValueError as exc:
+            return self._send_json({"ok": False, "error": str(exc)}, 400)
+        except Exception as exc:
+            return self._send_json({"ok": False, "error": str(exc)}, 500)
 
-            completed = 0
-            failed = 0
-
-            def _progress(index, item, row, error, duration_ms):
-                nonlocal completed, failed
-                if job_id is None:
-                    return
-                if row is not None:
-                    completed += 1
-                    _db_call(
-                        state_db.update_batch_item,
-                        job_id, index, "completed",
-                        metrics=row, duration_ms=duration_ms,
-                    )
-                else:
-                    failed += 1
-                    _db_call(
-                        state_db.update_batch_item,
-                        job_id, index, "failed",
-                        error_message=error, duration_ms=duration_ms,
-                    )
-                _db_call(
-                    state_db.update_batch_job,
-                    job_id,
-                    status="running",
-                    completed_files=completed,
-                    failed_files=failed,
-                )
-
-            payload = _batch_payload(items, params, progress_cb=_progress)
-            payload["job_id"] = job_id
-            duration_ms = (time.perf_counter() - started_at) * 1000.0
-            if job_id is not None:
-                _db_call(
-                    state_db.update_batch_job,
-                    job_id,
-                    status="completed",
-                    completed_files=completed,
-                    failed_files=failed,
-                    summary={
-                        "labels": payload.get("labels", []),
-                        "rows": len(payload.get("rows", [])),
-                        "channel": payload.get("channel"),
-                        "psd_method": payload.get("psd_method"),
-                    },
-                    duration_ms=duration_ms,
-                    finished=True,
-                )
+    def _handle_batch(self, body):
+        """兼容旧接口：提交后台任务并等待最终结果。"""
+        try:
+            items, params, name = self._parse_batch_request(body)
+            manager = _get_batch_manager()
+            job_id = manager.submit(items, params, name)
+            job = manager.wait(job_id)
+            if job is None:
+                raise RuntimeError("批量任务记录不存在")
+            if job["status"] == "failed":
+                raise RuntimeError(job.get("error_message") or "批量任务失败")
+            _job, payload = manager.get_result(job_id)
+            if payload is None:
+                raise RuntimeError("批量结果尚未生成")
             return self._send_json(payload)
-        except Exception as e:
-            if job_id is not None:
-                _db_call(
-                    state_db.update_batch_job,
-                    job_id,
-                    status="failed",
-                    duration_ms=(time.perf_counter() - started_at) * 1000.0,
-                    error_message=str(e),
-                    finished=True,
-                )
-            return self._send_json({"ok": False, "error": str(e)}, 500)
+        except ValueError as exc:
+            return self._send_json({"ok": False, "error": str(exc)}, 400)
+        except Exception as exc:
+            return self._send_json({"ok": False, "error": str(exc)}, 500)
 
     def _handle_psd(self, body):
         run_id = None
@@ -2380,12 +2392,16 @@ def _list_datasets():
 def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
     _db_call(state_db.sync_datasets, _list_datasets())
+    _get_batch_manager()
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     print("vibroacoustic web 已启动： http://127.0.0.1:%d  （Ctrl+C 停止）" % port)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\n已停止。")
+    finally:
+        if _BATCH_MANAGER is not None:
+            _BATCH_MANAGER.shutdown()
 
 
 if __name__ == "__main__":

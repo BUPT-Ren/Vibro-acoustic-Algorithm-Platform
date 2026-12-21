@@ -90,7 +90,7 @@ async function main() {
   await setInput(page, "#batchDecimateFs", "256000");
 
   const responsePromise = page.waitForResponse(
-    (response) => response.url().endsWith("/api/batch") &&
+    (response) => response.url().endsWith("/api/batch/jobs") &&
       response.request().method() === "POST",
     { timeout: 0 },
   );
@@ -109,13 +109,20 @@ async function main() {
 
   try {
     const response = await responsePromise;
-    const payload = await response.json();
+    const started = await response.json();
+    if (!started.ok || !started.job_id) {
+      throw new Error(started.error || "后台批量任务创建失败");
+    }
     await page.waitForFunction(
       () => !document.querySelector("#batchRunBtn").disabled,
       null,
       { timeout: 0 },
     );
     await page.waitForTimeout(350);
+    const payload = await page.evaluate(async (jobId) => {
+      const result = await fetch("/api/batch/jobs/" + jobId + "/result");
+      return result.json();
+    }, started.job_id);
     if (!payload.ok) {
       throw new Error(payload.error || "前端批量任务失败");
     }

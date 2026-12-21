@@ -33,7 +33,8 @@ const COLORS = [
   "#38bdf8", "#f472b6", "#a3e635", "#fb923c", "#818cf8",
 ];
 const BATCH_LABELS = ["正常", "不泄露", "泄漏", "底噪", "敲击", "未标注"];
-const batchTimer = { handle: null, startedAt: 0 };
+const BATCH_ACTIVE_JOB_KEY = "vibroacoustic.activeBatchJob";
+const batchTimer = { handle: null, startedAt: 0, meta: "" };
 const PREPROCESS_OPTIONS = {
   auto: { title: "自动预处理", meta: "真实数据去趋势，合成数据不处理", mark: "A" },
   none: { title: "保留原信号", meta: "保留直流偏置和缓慢漂移", mark: "R" },
@@ -1018,6 +1019,7 @@ async function initBatch() {
       $(selector).addEventListener("input", updateBatchPsdControls);
     });
     updateBatchPsdControls();
+    resumeActiveBatchJob();
   } catch (e) {
     $("#batchStatus").textContent = "批量文件加载失败：" + e.message;
   }
@@ -1880,17 +1882,14 @@ async function runBatch() {
     params.burst_top_k = parseInt($("#batchBurstTopK").value, 10);
     const burstThreshold = $("#batchBurstThreshold").value;
     params.burst_threshold = burstThreshold === "" ? null : parseFloat(burstThreshold);
-    const data = await jsonPost("api/batch", { files: items, params });
-    if (!data.ok) throw new Error(data.error || "未知错误");
-    state.batchPayload = data;
-    markAiResult("batch");
-    renderBatch(data);
-    $("#batchStatus").textContent = "完成：" + data.rows.length + " 个文件 · " +
-      data.channel + " · " + fmtNum(data.segment_s) + " s/段 · " +
-      data.aggregate_label + batchBurstSuffix(data);
-    stopBatchTimer("success", data.rows.length + " 个文件");
-    $("#batchExportBtn").classList.remove("hidden");
+    const started = await jsonPost("api/batch/jobs", { files: items, params });
+    if (!started.ok || !started.job_id) {
+      throw new Error(started.error || "后台任务创建失败");
+    }
+    rememberActiveBatchJob(started.job_id, items.length);
+    await monitorBatchJob(started.job_id, items.length);
   } catch (e) {
+    clearActiveBatchJob();
     stopBatchTimer("error", "分析未完成");
     $("#batchStatus").textContent = "批量分析失败：" + e.message;
   } finally {
@@ -1918,12 +1917,13 @@ function paintBatchTimer(stateName, meta) {
   if (metaNode) metaNode.textContent = meta;
 }
 
-function startBatchTimer(fileCount) {
+function startBatchTimer(fileCount, startedAt) {
   if (batchTimer.handle) window.clearInterval(batchTimer.handle);
-  batchTimer.startedAt = Date.now();
-  paintBatchTimer("running", "正在分析 " + fileCount + " 个文件");
+  batchTimer.startedAt = startedAt || Date.now();
+  batchTimer.meta = "正在分析 " + fileCount + " 个文件";
+  paintBatchTimer("running", batchTimer.meta);
   batchTimer.handle = window.setInterval(() => {
-    paintBatchTimer("running", "正在分析 " + fileCount + " 个文件");
+    paintBatchTimer("running", batchTimer.meta);
   }, 100);
 }
 
@@ -1944,6 +1944,101 @@ function batchBurstSuffix(data) {
     return " · RMS ≥ " + fmtNum(data.burst_threshold) + " 爆发段";
   }
   return " · 自动阈值爆发段";
+}
+
+function rememberActiveBatchJob(jobId, fileCount) {
+  try {
+    localStorage.setItem(BATCH_ACTIVE_JOB_KEY, JSON.stringify({
+      jobId: jobId,
+      fileCount: fileCount,
+      startedAt: Date.now(),
+    }));
+  } catch (e) {
+    /* 浏览器禁用 localStorage 时忽略。 */
+  }
+}
+
+function clearActiveBatchJob() {
+  try {
+    localStorage.removeItem(BATCH_ACTIVE_JOB_KEY);
+  } catch (e) {
+    /* 浏览器禁用 localStorage 时忽略。 */
+  }
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+async function monitorBatchJob(jobId, fileCount) {
+  while (true) {
+    const response = await jsonGet("api/batch/jobs/" + jobId);
+    if (!response.ok || !response.job) {
+      throw new Error(response.error || "无法读取任务状态");
+    }
+    const job = response.job;
+    const completed = job.completed_files || 0;
+    const failed = job.failed_files || 0;
+    const finished = completed + failed;
+    if (job.status === "failed") {
+      throw new Error(job.error_message || "后台任务执行失败");
+    }
+    if (job.status === "completed" || job.status === "completed_with_errors") {
+      const data = await jsonGet("api/batch/jobs/" + jobId + "/result");
+      if (!data.ok) throw new Error(data.error || "结果读取失败");
+      state.batchPayload = data;
+      markAiResult("batch");
+      renderBatch(data);
+      const partial = job.status === "completed_with_errors" ||
+        data.partial === true;
+      $("#batchStatus").textContent = (partial ? "部分完成：" : "完成：") +
+        data.rows.length + "/" + fileCount + " 个文件 · " +
+        data.channel + " · " + fmtNum(data.segment_s) + " s/段 · " +
+        data.aggregate_label + batchBurstSuffix(data) +
+        (data.cache_hit ? " · 缓存命中" : "");
+      stopBatchTimer(
+        partial ? "error" : "success",
+        data.rows.length + " 个文件" +
+          (failed ? "，失败 " + failed + " 个" : "") +
+          (data.cache_hit ? " · 缓存命中" : "")
+      );
+      $("#batchExportBtn").classList.remove("hidden");
+      clearActiveBatchJob();
+      return data;
+    }
+    batchTimer.meta = "后台分析中 · 已完成 " + finished + "/" + fileCount +
+      (failed ? "，失败 " + failed : "");
+    paintBatchTimer("running", batchTimer.meta);
+    $("#batchStatus").textContent = "后台分析中：已完成 " + finished +
+      "/" + fileCount + " 个文件" +
+      (failed ? "，失败 " + failed + " 个" : "");
+    await sleep(800);
+  }
+}
+
+async function resumeActiveBatchJob() {
+  let active = null;
+  try {
+    const raw = localStorage.getItem(BATCH_ACTIVE_JOB_KEY);
+    active = raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    active = null;
+  }
+  if (!active || !active.jobId) return;
+  const btn = $("#batchRunBtn");
+  btn.disabled = true;
+  btn.textContent = "分析中…";
+  startBatchTimer(active.fileCount || 0, active.startedAt || Date.now());
+  try {
+    await monitorBatchJob(active.jobId, active.fileCount || 0);
+  } catch (e) {
+    clearActiveBatchJob();
+    stopBatchTimer("error", "任务已中断");
+    $("#batchStatus").textContent = "后台任务状态读取失败：" + e.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "运行批量对比";
+  }
 }
 
 function batchLabelColor(label) {

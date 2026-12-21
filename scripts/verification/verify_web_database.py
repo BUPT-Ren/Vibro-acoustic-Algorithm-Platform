@@ -72,6 +72,17 @@ def main():
         assert job["status"] == "completed"
         assert job["items"][0]["metrics"]["rms"] == 0.1
 
+        cached_result = os.path.join(temp_dir, "cached_batch.json")
+        with open(cached_result, "w", encoding="utf-8") as fh:
+            fh.write('{"ok":true,"rows":[]}')
+        state_db.put_result_cache(
+            "test-cache-key", "batch", {"segment_s": 0.25},
+            cached_result, os.path.getsize(cached_result),
+        )
+        cached = state_db.get_result_cache("test-cache-key")
+        assert cached is not None
+        assert cached["params"]["segment_s"] == 0.25
+
         assert state_db.delete_param_preset(preset["id"])
         assert not state_db.list_param_presets("basic_dsp.welch_psd")
         counts = state_db.status()["tables"]
@@ -79,6 +90,7 @@ def main():
         assert counts["analysis_runs"] == 1
         assert counts["batch_jobs"] == 1
         assert counts["batch_items"] == 1
+        assert counts["result_cache"] == 1
         assert state_db.delete_analysis_run(run_id)
         assert state_db.status()["tables"]["analysis_runs"] == 0
         print("SQLite 状态库验证通过：", counts)
