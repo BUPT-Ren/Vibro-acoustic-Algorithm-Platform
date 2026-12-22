@@ -24,6 +24,16 @@
 | `VIBRO_DATA_ROOT` | 仓库内 `数据/` | 默认本地数据源根目录 |
 | `VIBRO_DATA_SOURCES_FILE` | `webapp/data_sources.local.json` | 外接数据源登记文件 |
 | `VIBRO_AI_API_KEY` | 空 | AI 密钥，只保存在服务端 |
+| `VIBRO_AI_BASE_URL` | `https://api.deepseek.com/v1` | OpenAI 兼容接口地址 |
+| `VIBRO_AI_MODEL` | `deepseek-chat` | AI 模型名称 |
+| `VIBRO_PUBLISH_ADDRESS` | `127.0.0.1` | Compose 宿主机监听地址 |
+| `VIBRO_PUBLISH_PORT` | `8000` | Compose 宿主机端口 |
+| `VIBRO_DATA_DIR` | `./数据` | Compose 只读挂载到 `/app/data` 的目录 |
+| `VIBRO_BASE_IMAGE` | `python:3.11-slim` | Docker 构建基础镜像，可覆盖为可用镜像源 |
+| `VIBRO_PIP_INDEX_URL` | `https://pypi.org/simple` | Docker 构建时 pip 包源 |
+| `VIBRO_BASIC_AUTH_USER` | 空 | 可选 HTTP Basic Auth 用户名；与密码同时填写才启用 |
+| `VIBRO_BASIC_AUTH_PASSWORD` | 空 | 可选 HTTP Basic Auth 密码 |
+| `VIBRO_CORS_ORIGIN` | `*` | API 允许的跨域来源；正式部署建议限制为实际站点域名 |
 
 健康检查接口为 `GET /api/health`。服务正常返回 HTTP 200；数据库、批处理工作进程、
 上传目录或输出目录异常时返回 HTTP 503，并给出具体异常组件。
@@ -101,6 +111,19 @@ VIBRO_BASIC_AUTH_PASSWORD=change-this-password
 删除这两项并重新启动服务。不要把真实企业数据和长期 API Key 暴露在无认证的
 公开链接中。
 
+### 临时公网演示
+
+如果只是临时给导师或同事演示，可以在本机保持 Docker 运行，并使用临时 HTTPS
+隧道把远端地址转发到 `127.0.0.1:8000`。操作顺序：
+
+1. 在 `.env` 中启用 Basic Auth，确认匿名访问返回 401、带账号访问返回 200；
+2. 启动临时隧道，并验证页面、静态资源和 `/api/catalog` 可以通过公网访问；
+3. 只把链接和账号密码发送给需要演示的人，不要发布到公开群或仓库；
+4. 演示结束后立即关闭隧道，并清理临时凭据或更换 AI Key。
+
+临时隧道属于第三方中继，线路延迟、连接稳定性和可用时间没有保证；真实企业数据
+应先脱敏。需要长期或稳定公网服务时，应使用云服务器和 Nginx/Caddy 正式部署。
+
 默认仅发布到宿主机 `127.0.0.1:8000`，供本机 Nginx/Caddy 反向代理访问。
 实验室内网直接访问时可设置：
 
@@ -158,7 +181,9 @@ nginx -t && systemctl reload nginx
 申请和续期 HTTPS 证书。
 
 反向代理只需转发到 `127.0.0.1:8000`，不要直接把 Docker 端口暴露到公网。当前版本
-尚未实现用户登录系统；对外网开放前应先增加认证，或至少限制在公司 VPN/内网。
+提供可选的 HTTP Basic Auth（`VIBRO_BASIC_AUTH_USER` / `VIBRO_BASIC_AUTH_PASSWORD`），
+适合临时演示；但没有完整的用户会话、角色和细粒度权限系统。正式外网部署仍建议
+放在公司 VPN、内网或统一身份认证网关之后。
 
 ## 备份与恢复
 

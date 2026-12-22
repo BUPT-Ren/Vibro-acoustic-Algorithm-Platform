@@ -1,7 +1,8 @@
 # vibroacoustic 算法 Web 前端
 
-把 `vibroacoustic` 包里当前收录的 43 个算法入口、9 个分组包装成浏览器里可以直接调用的 Web 页面：
-选信号（合成 / 本地 CSV / 上传 CSV）→ 选算法 → 填参数 → 运行 → 看曲线 / 热力图 / 表格 / 完整流水线图。
+把 `vibroacoustic` 包里当前收录的 43 个算法入口、9 个分组包装成浏览器里可以直接调用的
+全栈工作台：支持合成/本地/上传信号、PSD、批量对比、SQLite 状态库、后台任务与缓存、
+AI 结果解读，以及曲线 / 热力图 / 表格 / 完整流水线图。
 
 ## 运行
 
@@ -96,11 +97,22 @@ python -m scripts.deploy.runtime_ctl stop
 | `VIBRO_OUTPUT_DIR` | `webapp/outputs` | 结果输出目录 |
 | `VIBRO_RUN_DIR` | `webapp/data/run` | 后台运行 PID 与日志目录 |
 | `VIBRO_DATA_ROOT` | `数据/` | 默认本地数据目录 |
+| `VIBRO_DATA_SOURCES_FILE` | `webapp/data_sources.local.json` | 外接数据源登记文件 |
+| `VIBRO_BATCH_WORKERS` | `2` | 批量分析工作进程数 |
+| `VIBRO_MAX_BATCH_FILES` | `120` | 单次批量任务最多文件数 |
 | `VIBRO_LOG_FORMAT` | `text` | 日志格式：`text` 或 `json` |
 | `VIBRO_LOG_LEVEL` | `INFO` | 日志级别 |
+| `VIBRO_AI_API_KEY` | 空 | AI 服务密钥，仅由后端读取 |
+| `VIBRO_AI_BASE_URL` | `https://api.deepseek.com/v1` | OpenAI 兼容接口地址 |
+| `VIBRO_AI_MODEL` | `deepseek-chat` | AI 模型名称 |
+| `VIBRO_BASIC_AUTH_USER` | 空 | 可选 HTTP Basic Auth 用户名；与密码同时填写才启用 |
+| `VIBRO_BASIC_AUTH_PASSWORD` | 空 | 可选 HTTP Basic Auth 密码 |
 
 容器方式在仓库根目录执行 `docker compose up -d --build`；默认使用命名卷保存运行
 数据并记录 JSON 日志。完整部署步骤见 [部署与运维](../deploy/README.md)。
+
+启用 Basic Auth 后，除 `/api/health` 外的页面和 API 都需要认证；该功能用于临时
+对外演示，不等同于完整的用户登录和权限系统。
 
 ## 普通算法工作区
 
@@ -253,6 +265,7 @@ VIBRO_AI_MODEL=deepseek-chat
 - **修改前端后样式没变化**：按 `Ctrl+F5` 强制刷新；静态资源带有版本号缓存参数。
 - **AI 显示未配置**：确认项目根目录 `.env` 或同名环境变量中存在 `VIBRO_AI_API_KEY`，然后重启后端。
 - **PSD 或批量对比没有结果**：确认已选中本地 CSV、勾选参与分析的文件，并检查最大行数是否覆盖目标时长。
+- **公开链接提示 401 或要求登录**：说明当前启用了 Basic Auth；使用 `.env` 中的用户名和密码，演示结束后清空这两项并重启服务。
 
 ## 开发检查
 
@@ -260,6 +273,7 @@ VIBRO_AI_MODEL=deepseek-chat
 python -m compileall -q vibroacoustic webapp
 python -c "import vibroacoustic"
 node --check webapp/static/app.js
+python -m scripts.verification.verify_batch_queue
 python -m scripts.verification.verify_deployment_runtime
 ```
 

@@ -11,7 +11,7 @@
 - 批量对比：任意本地 CSV、按标签分组、后台多进程任务、进度查询、结果缓存、PSD、倒谱、包络谱、特征表和 CSV 导出。
 - AI 结果解读：支持简洁解读、技术评审、异常排查三种风格。
 - 统一预处理：不处理、仅去均值、去均值 + 线性趋势。
-- 部署运行：环境配置、`/api/health` 健康检查、结构化日志、Docker Compose、Nginx/Caddy 示例和备份恢复脚本。
+- 部署运行：环境配置、`/api/health` 健康检查、结构化日志、Docker Compose、Nginx/Caddy 示例、备份恢复脚本和可选 HTTP Basic Auth。
 
 ## 快速启动 Web
 
@@ -55,6 +55,20 @@ Web 后端只使用 Python 标准库 `http.server`，不需要额外安装 Flask
 如需直接浏览外接硬盘中的数据，复制 `webapp/data_sources.example.json` 为
 `webapp/data_sources.local.json`，填写数据源名称和目录。该本地配置不会进入 Git；
 重启后端后即可在“数据源”下拉框中选择。
+
+### Docker 快速启动
+
+已安装 Docker Desktop 或 Docker Engine 时，可在仓库根目录直接运行：
+
+```powershell
+docker compose up -d --build
+docker compose ps
+```
+
+然后访问 `http://127.0.0.1:8000`。首次构建需要下载基础镜像和 Python 依赖；
+Docker Hub 或 PyPI 访问不稳定时，可在 `.env` 中配置镜像源。临时对外演示可在
+`.env` 中启用 `VIBRO_BASIC_AUTH_USER` 与 `VIBRO_BASIC_AUTH_PASSWORD`，详细步骤
+和公网访问注意事项见 [部署与运维](deploy/README.md)。
 
 ## AI 结果解读配置
 
@@ -147,6 +161,7 @@ analyze("数据/old_files/放散7/稳压-3KPA.csv", "results")
 python -m compileall -q vibroacoustic webapp
 python -c "import vibroacoustic"
 node --check webapp/static/app.js
+python -m scripts.verification.verify_batch_queue
 python -m scripts.verification.verify_deployment_runtime
 ```
 

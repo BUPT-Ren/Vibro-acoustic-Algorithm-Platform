@@ -17,6 +17,10 @@
 | `interp.py` | 线性插值、自然三次样条（角域重采样用） |
 | `peak_detect.py` | 局部极大值峰值检测（height / distance） |
 | `features.py` | 26 维特征（时域 12 + 频域 9 + 包络谱 4 + 样本熵 1）与样本熵 |
+| `compat.py` | NumPy 1.x `trapz` 与 NumPy 2.x `trapezoid` 的兼容封装 |
+
+容器环境使用 Python 3.11 和较新的 NumPy，算法代码通过 `compat.py` 保持与本机
+Python 3.7 / NumPy 1.x 环境兼容。
 
 ## 快速验证
 

@@ -9,7 +9,7 @@
 | 目录 | 用途 |
 | --- | --- |
 | `analysis/` | 特征提取、正常/泄漏对比、CWRU 基线、真实数据流水线 |
-| `verification/` | 放散7 与 CWRU 的算法接口验证 |
+| `verification/` | 放散7/CWRU 算法接口验证，以及 Web 数据库、批处理队列和部署运行层验证 |
 | `visualization/` | 对比图、全算法图、流程图、PDF 图册 |
 | `export/` | 向 Origin 可导入的 CSV 导出分析数据 |
 | `experiments/` | Origin 对照、原始数据切片等一次性实验工具 |
@@ -84,8 +84,9 @@ python -m scripts.visualization.generate_algorithm_flowcharts
 python -m scripts.visualization.generate_algorithm_manual
 ```
 
-以上命令都需要项目提供的 `数据/`。生成结果写入 `results/`，这两个目录均不进入
-Git。
+分析类命令需要项目提供的 `数据/`；数据库、批处理队列和部署验证默认使用临时
+目录，不会修改正式运行数据。分析生成结果写入 `results/`，`数据/` 和 `results/`
+均不进入 Git。
 
 ## 依赖说明
 
