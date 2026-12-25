@@ -38,6 +38,9 @@ python -m scripts.analysis.analyze_liaocheng_65_psd
 # 比较 100 口径好阀门中拧螺丝声与普通底噪
 python -m scripts.analysis.compare_100_good_screwdriver
 
+# 离线筛选取证底噪/泄漏候选算法（不经过 Web 前端）
+python -m scripts.analysis.screen_leak_methods --duration 1.0 --max-per-class 3
+
 # 通过 Web 前端运行指定口径的实倒谱/包络倒谱对比
 node scripts/visualization/run_frontend_cepstrum.js "65口径阀门" "65口径" 22 30
 

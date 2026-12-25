@@ -121,3 +121,9 @@ SSA/小波/SVD/Hampel 去噪、互相关、双通道相干和 26 维统计特征
 6. **数据充足后再做 HHT/小波包、KPCA、自适应 TDOA 和深度学习**；
 7. **若现场有压力/流量信号，优先做声压多模态融合**，其收益可能高于继续更换单一
    声振算法。
+
+## 6. 初轮离线筛选结果
+
+已使用 `scripts/analysis/screen_leak_methods.py` 在蚌埠 7 个工况和山东燃气管网
+共 48 个文件上进行初轮离线筛选，结果见
+[泄漏候选算法离线筛选实验](leak-detection-offline-screening.md)。
