@@ -12,6 +12,7 @@
 | [信号处理算法开源实现整理](research/open-source-algorithm-survey.md) | 去噪、谱增强、时频分解和特征算法的开源实现索引 |
 | [管道泄漏声振检测文献方法提取与接口覆盖分析](research/leak-detection-method-gap-analysis.md) | 文献方法逐篇提取，对照当前 44 个接口识别算法缺口与优先级 |
 | [泄漏候选算法离线筛选实验](research/leak-detection-offline-screening.md) | 在蚌埠/山东真实数据上对比 WPT、LMD、HHT、相干/GCC 和 PSD 基线评分 |
+| [高可行性泄漏算法重点复核](research/leak-detection-feasible-algorithm-validation.md) | 63 个文件、双时间窗复核 WPT、LMD、HHT、PSD 与相干 GCC 稳定性 |
 
 ## 设计与应用
 

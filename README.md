@@ -154,6 +154,7 @@ analyze("数据/old_files/放散7/稳压-3KPA.csv", "results")
 - [全栈项目完善过程与阶段总结](docs/design/fullstack-project-evolution.md)
 - [管道泄漏声振检测文献方法提取与接口覆盖分析](docs/research/leak-detection-method-gap-analysis.md)
 - [泄漏候选算法离线筛选实验](docs/research/leak-detection-offline-screening.md)
+- [高可行性泄漏算法重点复核](docs/research/leak-detection-feasible-algorithm-validation.md)
 - [项目成果与结论汇总](docs/results/project-outcomes.md)
 
 ## 测试与开发
