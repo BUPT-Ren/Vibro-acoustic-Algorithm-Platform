@@ -13,7 +13,7 @@
 - 批量对比：任意本地 CSV、按标签分组、后台多进程任务、进度查询、结果缓存、PSD、倒谱、包络谱、特征表和 CSV 导出。
 - AI 结果解读：支持简洁解读、技术评审、异常排查三种风格。
 - 统一预处理：不处理、仅去均值、去均值 + 线性趋势。
-- 部署运行：环境配置、`/api/health` 健康检查、结构化日志、Docker Compose、Nginx/Caddy 示例、备份恢复脚本和可选 HTTP Basic Auth。
+- 部署运行：环境配置、`/api/health` 健康检查、结构化日志、Docker Compose、Nginx/Caddy 示例、备份恢复脚本和可选访问认证（网页登录 Cookie，兼容 HTTP Basic Auth）。
 
 ## 快速启动 Web
 

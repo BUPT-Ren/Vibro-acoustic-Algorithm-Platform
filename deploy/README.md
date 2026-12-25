@@ -31,8 +31,8 @@
 | `VIBRO_DATA_DIR` | `./数据` | Compose 只读挂载到 `/app/data` 的目录 |
 | `VIBRO_BASE_IMAGE` | `python:3.11-slim` | Docker 构建基础镜像，可覆盖为可用镜像源 |
 | `VIBRO_PIP_INDEX_URL` | `https://pypi.org/simple` | Docker 构建时 pip 包源 |
-| `VIBRO_BASIC_AUTH_USER` | 空 | 可选 HTTP Basic Auth 用户名；与密码同时填写才启用 |
-| `VIBRO_BASIC_AUTH_PASSWORD` | 空 | 可选 HTTP Basic Auth 密码 |
+| `VIBRO_BASIC_AUTH_USER` | 空 | 可选访问认证用户名；与密码同时填写才启用 |
+| `VIBRO_BASIC_AUTH_PASSWORD` | 空 | 可选访问认证密码 |
 | `VIBRO_CORS_ORIGIN` | `*` | API 允许的跨域来源；正式部署建议限制为实际站点域名 |
 
 健康检查接口为 `GET /api/health`。服务正常返回 HTTP 200；数据库、批处理工作进程、
@@ -108,7 +108,9 @@ VIBRO_BASIC_AUTH_USER=mentor
 VIBRO_BASIC_AUTH_PASSWORD=change-this-password
 ```
 
-启用后除 `/api/health` 外，页面和所有 API 均需要输入账号密码；演示结束应
+启用后浏览器打开首页会显示登录表单，登录成功写入 HttpOnly 会话 Cookie；后续
+页面和 API 请求用 Cookie 认证，不再重复弹窗。`curl -u` 或带 `Authorization:
+Basic` 的脚本仍可直接调用 API；`/api/health` 保持匿名供探针使用。演示结束应
 删除这两项并重新启动服务。不要把真实企业数据和长期 API Key 暴露在无认证的
 公开链接中。
 
@@ -117,7 +119,7 @@ VIBRO_BASIC_AUTH_PASSWORD=change-this-password
 如果只是临时给导师或同事演示，可以在本机保持 Docker 运行，并使用临时 HTTPS
 隧道把远端地址转发到 `127.0.0.1:8000`。操作顺序：
 
-1. 在 `.env` 中启用 Basic Auth，确认匿名访问返回 401、带账号访问返回 200；
+1. 在 `.env` 中启用访问认证，确认未登录 API 返回 401、登录后 Cookie 访问返回 200；
 2. 启动临时隧道，并验证页面、静态资源和 `/api/catalog` 可以通过公网访问；
 3. 只把链接和账号密码发送给需要演示的人，不要发布到公开群或仓库；
 4. 演示结束后立即关闭隧道，并清理临时凭据或更换 AI Key。
@@ -182,9 +184,10 @@ nginx -t && systemctl reload nginx
 申请和续期 HTTPS 证书。
 
 反向代理只需转发到 `127.0.0.1:8000`，不要直接把 Docker 端口暴露到公网。当前版本
-提供可选的 HTTP Basic Auth（`VIBRO_BASIC_AUTH_USER` / `VIBRO_BASIC_AUTH_PASSWORD`），
-适合临时演示；但没有完整的用户会话、角色和细粒度权限系统。正式外网部署仍建议
-放在公司 VPN、内网或统一身份认证网关之后。
+提供可选的访问认证（`VIBRO_BASIC_AUTH_USER` / `VIBRO_BASIC_AUTH_PASSWORD`）：
+浏览器使用内嵌登录页 + HttpOnly 会话 Cookie，同时兼容 HTTP Basic Auth。它适合
+临时演示，但没有角色和细粒度权限系统。正式外网部署仍建议放在公司 VPN、内网或
+统一身份认证网关之后。
 
 ## 备份与恢复
 

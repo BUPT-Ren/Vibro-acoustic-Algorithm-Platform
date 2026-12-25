@@ -26,12 +26,14 @@ import importlib
 import io
 import json
 import os
+import secrets
 import signal
 import sys
 import threading
 import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.cookies import SimpleCookie
 from urllib import error as urlerror
 from urllib import request as urlrequest
 from urllib.parse import parse_qs, urlparse
@@ -107,6 +109,86 @@ SERVICE_STARTED_AT = time.time()
 CORS_ORIGIN = (os.environ.get("VIBRO_CORS_ORIGIN") or "*").strip() or "*"
 BASIC_AUTH_USER = (os.environ.get("VIBRO_BASIC_AUTH_USER") or "").strip()
 BASIC_AUTH_PASSWORD = (os.environ.get("VIBRO_BASIC_AUTH_PASSWORD") or "").strip()
+AUTH_SESSIONS = {}
+AUTH_SESSION_LOCK = threading.Lock()
+AUTH_SESSION_TTL = 86400
+
+LOGIN_PAGE_HTML = """<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · 声振算法工作台</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+background:radial-gradient(circle at 50% 20%,#172747 0,#0b1220 55%,#070c16 100%);
+color:#e7edf8;font-family:"Segoe UI","Microsoft YaHei",sans-serif}
+.box{width:min(420px,92vw);padding:30px 28px;border:1px solid #2b3a56;border-radius:16px;
+background:linear-gradient(160deg,rgba(20,32,55,.96),rgba(10,17,31,.98));
+box-shadow:0 24px 70px rgba(0,0,0,.45)}
+h1{margin:0 0 6px;font-size:22px;letter-spacing:.02em}
+.hint{margin:0 0 22px;color:#8b98b4;font-size:13px}
+label{display:block;margin:14px 0 6px;color:#aebbd3;font-size:12px}
+input{width:100%;padding:11px 12px;border-radius:9px;border:1px solid #324462;background:#0a1324;
+color:#e7edf8;font-size:14px;outline:none}
+input:focus{border-color:#4f8cff;box-shadow:0 0 0 3px rgba(79,140,255,.16)}
+button{width:100%;margin-top:20px;padding:11px 14px;border:0;border-radius:9px;cursor:pointer;
+background:linear-gradient(135deg,#4f8cff,#356fe0);color:white;font-size:14px;font-weight:650}
+button:disabled{opacity:.6;cursor:wait}
+.msg{min-height:20px;margin-top:12px;color:#fca5a5;font-size:12.5px}
+.foot{margin-top:18px;color:#6f7f9f;font-size:11.5px;line-height:1.55}
+</style>
+</head>
+<body>
+<main class="box">
+  <h1>声振算法工作台</h1>
+  <p class="hint">临时演示访问验证，请输入管理员提供的账号和密码。</p>
+  <form id="loginForm">
+    <label for="username">账号</label>
+    <input id="username" name="username" autocomplete="username" required autofocus>
+    <label for="password">密码</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <button id="submitBtn" type="submit">进入工作台</button>
+    <div id="message" class="msg"></div>
+  </form>
+  <div class="foot">登录成功后会写入临时会话 Cookie，刷新页面和调用接口不需要重复输入。
+  演示结束后请关闭临时公网隧道。</div>
+</main>
+<script>
+const form = document.getElementById("loginForm");
+const message = document.getElementById("message");
+const button = document.getElementById("submitBtn");
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  message.textContent = "";
+  button.disabled = true;
+  button.textContent = "验证中…";
+  try {
+    const response = await fetch("/api/login", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      credentials: "same-origin",
+      body: JSON.stringify({
+        username: document.getElementById("username").value.trim(),
+        password: document.getElementById("password").value,
+      }),
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok) {
+      throw new Error(data.error || "登录失败");
+    }
+    window.location.replace("/");
+  } catch (error) {
+    message.textContent = error.message || "登录失败";
+    button.disabled = false;
+    button.textContent = "进入工作台";
+  }
+});
+</script>
+</body>
+</html>
+"""
 
 import vibroacoustic  # noqa: E402
 import vibroacoustic.pipeline  # noqa: E402  # 显式导入，pipeline 不在 __init__ 的平铺列表里
@@ -2503,7 +2585,7 @@ class Handler(BaseHTTPRequestHandler):
             message=fmt % args,
         )
 
-    def _send_json(self, obj, status=200):
+    def _send_json(self, obj, status=200, extra_headers=None):
         if status >= 500 and isinstance(obj, dict):
             obj = dict(obj)
             detail = obj.pop("detail", None)
@@ -2532,6 +2614,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Request-ID", request_id)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", "no-store")
+        for key, value in (extra_headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
         self.wfile.write(data)
 
@@ -2548,11 +2632,37 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", 0) or 0)
         return self.rfile.read(length) if length else b""
 
+    def _session_token(self):
+        raw = self.headers.get("Cookie", "")
+        if not raw:
+            return None
+        cookie = SimpleCookie()
+        try:
+            cookie.load(raw)
+        except Exception:
+            return None
+        morsel = cookie.get("vibro_session")
+        return morsel.value if morsel is not None else None
+
+    def _has_valid_session(self):
+        token = self._session_token()
+        if not token:
+            return False
+        now = time.time()
+        with AUTH_SESSION_LOCK:
+            expires = AUTH_SESSIONS.get(token)
+            if expires is not None and expires > now:
+                return True
+            AUTH_SESSIONS.pop(token, None)
+        return False
+
     def _is_authorized(self, path):
-        """可选的 HTTP Basic Auth；健康检查保留匿名访问供容器探针使用。"""
+        """可选认证：网页表单 Cookie 会话 + 兼容 curl 的 HTTP Basic Auth。"""
         if not BASIC_AUTH_USER or not BASIC_AUTH_PASSWORD:
             return True
-        if path == "/api/health":
+        if path in ("/api/health", "/login", "/api/login", "/api/logout"):
+            return True
+        if self._has_valid_session():
             return True
         header = self.headers.get("Authorization", "")
         if not header.startswith("Basic "):
@@ -2571,22 +2681,84 @@ class Handler(BaseHTTPRequestHandler):
             )
         )
 
-    def _send_unauthorized(self):
-        self.send_response(401)
-        self.send_header(
-            "WWW-Authenticate",
-            'Basic realm="Vibroacoustic Temporary Demo", charset="UTF-8"',
-        )
+    def _send_auth_required(self):
+        """返回 JSON 401，但不发 WWW-Authenticate，避免浏览器反复弹原生登录框。"""
+        return self._send_json({
+            "ok": False, "error": "需要登录", "login_required": True,
+        }, 401)
+
+    def _serve_login_page(self):
+        return self._send_bytes(LOGIN_PAGE_HTML.encode("utf-8"), "text/html; charset=utf-8")
+
+    def _send_redirect(self, location):
+        self.send_response(302)
+        self.send_header("Location", location)
         self.send_header("Content-Length", "0")
         self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
+
+    def _handle_login(self, body):
+        try:
+            content_type = self.headers.get("Content-Type", "")
+            if "application/json" in content_type:
+                req = json.loads(body.decode("utf-8")) if body else {}
+            else:
+                form = parse_qs(body.decode("utf-8"))
+                req = {k: (v[0] if v else "") for k, v in form.items()}
+        except Exception as exc:
+            return self._send_json({
+                "ok": False, "error": "登录请求解析失败: %s" % exc,
+            }, 400)
+        username = str(req.get("username") or "")
+        password = str(req.get("password") or "")
+        valid = (
+            hmac.compare_digest(
+                username.encode("utf-8"), BASIC_AUTH_USER.encode("utf-8")
+            )
+            and hmac.compare_digest(
+                password.encode("utf-8"), BASIC_AUTH_PASSWORD.encode("utf-8")
+            )
+        )
+        if not valid:
+            return self._send_json({
+                "ok": False, "error": "账号或密码错误",
+            }, 401)
+        token = secrets.token_urlsafe(32)
+        now = time.time()
+        with AUTH_SESSION_LOCK:
+            expired = [k for k, exp in AUTH_SESSIONS.items() if exp <= now]
+            for key in expired:
+                AUTH_SESSIONS.pop(key, None)
+            AUTH_SESSIONS[token] = now + AUTH_SESSION_TTL
+        cookie = (
+            "vibro_session=%s; Path=/; HttpOnly; SameSite=Lax; Max-Age=%d"
+            % (token, AUTH_SESSION_TTL)
+        )
+        return self._send_json(
+            {"ok": True}, 200, extra_headers={"Set-Cookie": cookie}
+        )
+
+    def _handle_logout(self):
+        token = self._session_token()
+        if token:
+            with AUTH_SESSION_LOCK:
+                AUTH_SESSIONS.pop(token, None)
+        cookie = "vibro_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+        return self._send_json(
+            {"ok": True}, 200, extra_headers={"Set-Cookie": cookie}
+        )
 
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
+        if path == "/login":
+            if not BASIC_AUTH_USER or not BASIC_AUTH_PASSWORD:
+                return self._send_redirect("/")
+            return self._serve_login_page()
         if not self._is_authorized(path):
-            return self._send_unauthorized()
+            if path in ("/", "/index.html"):
+                return self._serve_login_page()
+            return self._send_auth_required()
         query = parse_qs(parsed.query)
         if path in ("/", "/index.html"):
             return self._serve_file(os.path.join(WEBAPP_ROOT, "static", "index.html"),
@@ -2688,8 +2860,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
+        if parsed.path == "/api/login":
+            return self._handle_login(self._read_body())
+        if parsed.path == "/api/logout":
+            return self._handle_logout()
         if not self._is_authorized(parsed.path):
-            return self._send_unauthorized()
+            return self._send_auth_required()
         body = self._read_body()
         if parsed.path == "/api/upload":
             return self._handle_upload(body)
@@ -2714,7 +2890,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         parsed = urlparse(self.path)
         if not self._is_authorized(parsed.path):
-            return self._send_unauthorized()
+            return self._send_auth_required()
         if parsed.path.startswith("/api/runs/"):
             try:
                 run_id = int(parsed.path.rsplit("/", 1)[1])

@@ -107,7 +107,7 @@ SQLite 默认位于 `webapp/data/state.db`，主要数据表包括：
 - 支持配置基础镜像和 PyPI 源，应对 Docker Hub/PyPI 网络波动；
 - 增加 NumPy 1.x/2.x 梯形积分兼容，修复新版 NumPy 运行问题；
 - 修复 PSD 末尾残段导致不同方法数组长度不一致的问题；
-- 增加可选 HTTP Basic Auth，用于临时公网演示。
+- 增加可选访问认证（网页登录 Cookie，兼容 HTTP Basic Auth），用于临时公网演示。
 
 ## 4. 当前全栈架构
 
@@ -168,7 +168,7 @@ Serveo 只是一次性的远程访问方案，不属于项目代码和正式部�
 - AI 结果解读与三种分析风格；
 - 本机后台运行、Docker Compose、Nginx/Caddy 部署示例；
 - 健康检查、结构化日志、请求追踪、备份与恢复；
-- 可选的 HTTP Basic Auth 临时访问保护。
+- 可选的访问认证：网页登录表单 + HttpOnly 会话 Cookie，兼容 HTTP Basic Auth。
 
 ## 7. 当前限制与后续优化
 

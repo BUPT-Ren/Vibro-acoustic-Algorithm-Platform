@@ -89,7 +89,56 @@ def main():
                 raise AssertionError("未认证请求不应通过")
             except urlerror.HTTPError as exc:
                 assert exc.code == 401
-                assert "Basic" in (exc.headers.get("WWW-Authenticate") or "")
+                # 不再发送 WWW-Authenticate，避免浏览器反复弹原生登录框
+                assert not (exc.headers.get("WWW-Authenticate") or "")
+
+            # 未登录访问首页应返回内嵌登录表单
+            login_page_req = urlrequest.Request(
+                "http://127.0.0.1:%d/" % actual_port,
+                headers={"Accept": "text/html"},
+            )
+            with urlrequest.urlopen(login_page_req, timeout=10) as response:
+                page_body = response.read().decode("utf-8")
+                assert response.status == 200
+                assert "loginForm" in page_body
+                assert "声振算法工作台" in page_body
+
+            # 错误密码不能拿到 Cookie
+            bad_login = urlrequest.Request(
+                "http://127.0.0.1:%d/api/login" % actual_port,
+                data=json.dumps({
+                    "username": "verify-user", "password": "wrong",
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                urlrequest.urlopen(bad_login, timeout=10)
+                raise AssertionError("错误密码不应登录成功")
+            except urlerror.HTTPError as exc:
+                assert exc.code == 401
+
+            # 正确账号密码应写入 HttpOnly 会话 Cookie，并可直接访问 API
+            good_login = urlrequest.Request(
+                "http://127.0.0.1:%d/api/login" % actual_port,
+                data=json.dumps({
+                    "username": "verify-user", "password": "verify-pass",
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urlrequest.urlopen(good_login, timeout=10) as response:
+                assert response.status == 200
+                set_cookie = response.headers.get("Set-Cookie") or ""
+                assert "vibro_session=" in set_cookie
+                assert "HttpOnly" in set_cookie
+                cookie_pair = set_cookie.split(";", 1)[0]
+
+            status, headers, _payload = _request_json(
+                "http://127.0.0.1:%d/api/catalog" % actual_port,
+                headers={"Cookie": cookie_pair},
+            )
+            assert status == 200
 
             auth_header = "Basic " + base64.b64encode(
                 b"verify-user:verify-pass"

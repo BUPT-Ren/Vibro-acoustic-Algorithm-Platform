@@ -106,14 +106,16 @@ python -m scripts.deploy.runtime_ctl stop
 | `VIBRO_AI_API_KEY` | 空 | AI 服务密钥，仅由后端读取 |
 | `VIBRO_AI_BASE_URL` | `https://api.deepseek.com/v1` | OpenAI 兼容接口地址 |
 | `VIBRO_AI_MODEL` | `deepseek-chat` | AI 模型名称 |
-| `VIBRO_BASIC_AUTH_USER` | 空 | 可选 HTTP Basic Auth 用户名；与密码同时填写才启用 |
-| `VIBRO_BASIC_AUTH_PASSWORD` | 空 | 可选 HTTP Basic Auth 密码 |
+| `VIBRO_BASIC_AUTH_USER` | 空 | 可选访问认证用户名；与密码同时填写才启用 |
+| `VIBRO_BASIC_AUTH_PASSWORD` | 空 | 可选访问认证密码 |
 
 容器方式在仓库根目录执行 `docker compose up -d --build`；默认使用命名卷保存运行
 数据并记录 JSON 日志。完整部署步骤见 [部署与运维](../deploy/README.md)。
 
-启用 Basic Auth 后，除 `/api/health` 外的页面和 API 都需要认证；该功能用于临时
-对外演示，不等同于完整的用户登录和权限系统。
+启用访问认证后，未登录打开首页会显示登录表单；登录成功写入 HttpOnly 会话 Cookie，
+后续页面刷新和 API 请求不再重复要求输入。API 同时兼容 curl 的 HTTP Basic Auth；
+`/api/health` 保持匿名供容器探针使用。该功能用于临时对外演示，不等同于完整的用户
+权限系统。
 
 ## 普通算法工作区
 
@@ -283,7 +285,7 @@ VIBRO_AI_MODEL=deepseek-chat
 - **修改前端后样式没变化**：按 `Ctrl+F5` 强制刷新；静态资源带有版本号缓存参数。
 - **AI 显示未配置**：确认项目根目录 `.env` 或同名环境变量中存在 `VIBRO_AI_API_KEY`，然后重启后端。
 - **PSD 或批量对比没有结果**：确认已选中本地 CSV、勾选参与分析的文件，并检查最大行数是否覆盖目标时长。
-- **公开链接提示 401 或要求登录**：说明当前启用了 Basic Auth；使用 `.env` 中的用户名和密码，演示结束后清空这两项并重启服务。
+- **公开链接提示登录**：说明当前启用了访问认证；在登录页输入 `.env` 中的用户名和密码。若仍看到旧的原生弹窗，刷新页面并清除该域名旧缓存；演示结束后清空这两项并重启服务。
 
 ## 开发检查
 
