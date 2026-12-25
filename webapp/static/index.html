@@ -622,6 +622,46 @@
           SNR 口径：最高 10% 分段 RMS 作为信号参考，最低 30% 分段 RMS 作为噪声参考；
           SNR = 20·log10（信号 RMS / 噪声 RMS）。不足 2 个分段时显示“—”。
         </p>
+        <details class="psd-help" open>
+          <summary>新增指标怎么读（WPT / LMD / HHT / PSD 基线）</summary>
+          <div class="psd-help-body">
+            <table>
+              <thead>
+                <tr><th>指标</th><th>含义与读法</th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>全时段窗口数</td>
+                  <td>把整个 CSV 按 0.5 s 切成不重叠窗口后的数量。例如 10 s 文件有 20 个窗口；计算覆盖完整采集时长，不再只取开头 1 秒。</td>
+                </tr>
+                <tr>
+                  <td>WPT 能量熵</td>
+                  <td>小波包各子带能量分布的“均匀程度”。熵越高表示能量越分散，越低表示越集中在少数子带。表中同时给出全时段均值和最大窗口值；最大窗口用于捕捉只在部分时段出现的泄漏/冲击。</td>
+                </tr>
+                <tr>
+                  <td>LMD 残差比</td>
+                  <td>LMD 分解后剩余残差能量占原信号能量的比例。越低表示越多能量被 PF 分量解释、信号结构越明显。均值反映整体，最小窗口值用于发现短时突发段；间歇性泄漏常表现为“中位数变化不大，但最小残差明显降低”。</td>
+                </tr>
+                <tr>
+                  <td>LMD PF2 包络熵 / 熵跨度</td>
+                  <td>第 2 个 PF 分量包络谱的集中程度；熵越低说明调制能量越集中。熵跨度 = P90 − P10，越大说明不同时间窗口之间差异越明显，适合发现只在部分时间出现的泄漏。</td>
+                </tr>
+                <tr>
+                  <td>HHT 边际谱熵 / 主峰</td>
+                  <td>HHT（EMD + Hilbert）边际谱的分散程度和主峰频率。熵越高说明频率成分越分散，主峰 Hz 表示边际谱能量最大的频率位置；当前为各窗口的中位数。</td>
+                </tr>
+                <tr>
+                  <td>PSD-ISD / 对数谱 L2 偏离</td>
+                  <td>把每个文件的归一化 PSD 与该批次“底噪 / 正常 / 不泄露”文件的中位数 PSD 比较。数值为 0 表示与基线一致，越大表示频谱形状越偏离底噪。没有底噪/正常/不泄露标签时显示“—”。</td>
+                </tr>
+                <tr>
+                  <td>均值 / 最大 / 最小 / 跨度</td>
+                  <td>均值为全时段所有窗口的平均；最大、最小取窗口中的极值；跨度 P90-P10 表示去掉两端 10% 后的变化范围。间歇性泄漏建议同时看“均值 + 最大/最小 + 跨度”。</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </details>
         <div id="batchSummary" class="batch-summary"></div>
         <div id="batchCharts" class="batch-charts"></div>
         <div id="batchTable" class="table-wrap"></div>
@@ -679,6 +719,6 @@
     </section>
   </main>
 
-  <script src="static/app.js?v=70"></script>
+  <script src="static/app.js?v=71"></script>
 </body>
 </html>
