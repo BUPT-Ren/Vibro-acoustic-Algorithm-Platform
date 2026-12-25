@@ -131,6 +131,18 @@ ALGORITHMS = [
         ],
     },
     {
+        "id": "basic_dsp.coherence", "group": "基础DSP (basic_dsp)", "module": "basic_dsp",
+        "func": "magnitude_squared_coherence",
+        "title": "双通道相干度（合成延迟示例）",
+        "desc": "当前信号与其延迟副本的幅值平方相干 γ²，范围 0～1；真实 AIN1/AIN2 请用本地数据的双通道相干分析面板。",
+        "input": "two_signal", "result": "curve", "needs_fs": True, "max_n": 200000,
+        "xlabel": "频率 (Hz)", "ylabel": "幅值平方相干 γ²", "params": [
+            _p("lag_samples", "副本延迟点数", "int", 100, min=-100000, max=100000),
+            _p("nperseg", "每段点数", "int", 512, min=16, max=8192),
+            _p("window", "窗函数", "select", "hann", options=["hann", "hamming", "blackman"]),
+        ],
+    },
+    {
         "id": "basic_dsp.welch_psd", "group": "基础DSP (basic_dsp)", "module": "basic_dsp", "func": "welch_psd",
         "title": "Welch 功率谱密度", "desc": "分帧平均周期图，大幅降低谱估计方差，最常用。",
         "input": "signal", "result": "curve", "needs_fs": True, "max_n": 500000,
@@ -485,6 +497,11 @@ BRIEFS = {
     "basic_dsp.cross_corr": {
         "brief": "互相关，衡量两个信号在不同时延下的相似程度。",
         "expect": "用信号与其延迟副本做互相关时，峰值应出现在对应的延迟点。",
+    },
+    "basic_dsp.coherence": {
+        "brief": "双通道幅值平方相干 γ²，衡量两个信号在各频率上是否具有稳定线性共同成分。",
+        "expect": "当前信号与其延迟副本在主要频率上相干度接近 1，不相关噪声的相干度接近 0。",
+        "note": "这里用延迟副本演示算法；真实采集数据请在本地数据页使用“双通道相干分析”，直接读取 AIN1 与 AIN2。",
     },
     "basic_dsp.welch_psd": {
         "brief": "Welch 平均周期图功率谱密度，分帧平均以降低谱估计方差。",

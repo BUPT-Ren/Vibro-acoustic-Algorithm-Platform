@@ -1446,6 +1446,250 @@ def _psd_payload(path, params):
     }
 
 
+COHERENCE_BANDS = [
+    ("0–1k", 0.0, 1e3),
+    ("1–10k", 1e3, 10e3),
+    ("10–100k", 10e3, 100e3),
+    ("100–500k", 100e3, 500e3),
+]
+
+
+def _coherence_pack(f, values, max_pts=800, positive_only=False):
+    """把相干曲线按对数间隔抽稀，便于在浏览器中绘制。"""
+    f = np.asarray(f, dtype=np.float64)
+    values = np.asarray(values, dtype=np.float64)
+    mask = np.isfinite(f) & np.isfinite(values) & (f > 0)
+    if positive_only:
+        mask &= values > 0
+    f = f[mask]
+    values = values[mask]
+    if len(f) > max_pts:
+        idx = np.unique(
+            np.geomspace(1, len(f), max_pts).astype(np.int64) - 1
+        )
+        idx = np.clip(idx, 0, len(f) - 1)
+    else:
+        idx = np.arange(len(f), dtype=np.int64)
+    return [float(v) for v in f[idx]], [float(v) for v in values[idx]]
+
+
+def _coherence_high_ranges(f, coherence, threshold, max_ranges=5):
+    """返回高于阈值的连续频段，按带宽和峰值排序。"""
+    mask = (np.asarray(f) > 0) & (np.asarray(coherence) >= threshold)
+    ranges = []
+    start = None
+    for i, flag in enumerate(mask):
+        if flag and start is None:
+            start = i
+        elif not flag and start is not None:
+            ranges.append((start, i - 1))
+            start = None
+    if start is not None:
+        ranges.append((start, len(mask) - 1))
+    items = []
+    for a, b in ranges:
+        seg = np.asarray(coherence[a:b + 1], dtype=np.float64)
+        low = float(f[a])
+        high = float(f[b])
+        items.append({
+            "low_hz": low,
+            "high_hz": high,
+            "bandwidth_hz": max(0.0, high - low),
+            "max_coherence": float(np.max(seg)) if len(seg) else 0.0,
+        })
+    items.sort(
+        key=lambda item: (item["bandwidth_hz"], item["max_coherence"]),
+        reverse=True,
+    )
+    return items[:max_ranges]
+
+
+def _coherence_payload(path, params):
+    """读取双通道 CSV，分段估计 AIN1 与 AIN2 的频域相干性。"""
+    meta = vibroacoustic.pipeline.read_meta(path)
+    fs = float(meta["fs"])
+    with open(path, "r", encoding="utf-8") as fh:
+        header = [next(fh) for _ in range(3)]
+    ncols = len(header[2].strip().split(","))
+    if ncols < 3:
+        raise ValueError("双通道相干分析需要同时包含 AIN1 和 AIN2 的 CSV 文件")
+
+    seg_s = float(params.get("segment_s") or 1.0)
+    seg_n = int(round(seg_s * fs))
+    seg_n = max(256, min(seg_n, int(2.0 * fs)))
+    aggregate = params.get("aggregate") or "mean"
+    if aggregate not in ("mean", "median"):
+        aggregate = "mean"
+    nperseg = int(params.get("nperseg") or 16384)
+    nperseg = max(256, min(nperseg, 65536))
+    window = params.get("window") or "hann"
+    if window not in ("hann", "hamming", "blackman"):
+        window = "hann"
+    threshold = float(params.get("coherence_threshold") or 0.5)
+    threshold = max(0.0, min(1.0, threshold))
+
+    pxx_list = []
+    pyy_list = []
+    pxy_list = []
+    freqs = None
+    reader = pd.read_csv(
+        path, skiprows=3, header=None, usecols=[1, 2],
+        dtype=np.float32, chunksize=seg_n,
+    )
+    for chunk in reader:
+        x = chunk.iloc[:, 0].to_numpy(dtype=np.float64)
+        y = chunk.iloc[:, 1].to_numpy(dtype=np.float64)
+        if len(x) < 256:
+            continue
+        if len(x) < seg_n and pxx_list:
+            continue
+        result = vibroacoustic.coherence_analysis(
+            x, y, fs, nperseg=nperseg, window=window
+        )
+        if freqs is None:
+            freqs = np.asarray(result["f"], dtype=np.float64)
+        elif len(result["f"]) != len(freqs):
+            continue
+        pxx_list.append(np.asarray(result["pxx"], dtype=np.float64))
+        pyy_list.append(np.asarray(result["pyy"], dtype=np.float64))
+        pxy_list.append(np.asarray(result["csd"], dtype=np.complex128))
+        if len(pxx_list) >= 120:
+            break
+
+    if not pxx_list:
+        raise ValueError("没有读到可用于相干分析的有效数据段")
+
+    pxx_arr = np.vstack(pxx_list)
+    pyy_arr = np.vstack(pyy_list)
+    pxy_arr = np.vstack(pxy_list)
+    if aggregate == "mean":
+        pxx = pxx_arr.mean(axis=0)
+        pyy = pyy_arr.mean(axis=0)
+        pxy = pxy_arr.mean(axis=0)
+    else:
+        pxx = np.median(pxx_arr, axis=0)
+        pyy = np.median(pyy_arr, axis=0)
+        pxy = (
+            np.median(pxy_arr.real, axis=0)
+            + 1j * np.median(pxy_arr.imag, axis=0)
+        )
+
+    coherence = np.clip(
+        (np.abs(pxy) ** 2) / np.maximum(pxx * pyy, 1e-30),
+        0.0, 1.0,
+    )
+    phase_deg = np.degrees(np.angle(pxy))
+    coherent_output = np.maximum(pyy, 0.0) * coherence
+
+    valid = (freqs > 0) & np.isfinite(coherence)
+    valid_idx = np.where(valid)[0]
+    if valid_idx.size:
+        max_i = int(valid_idx[np.argmax(coherence[valid_idx])])
+        mean_coh = float(np.mean(coherence[valid_idx]))
+        max_coh = float(coherence[max_i])
+        max_freq = float(freqs[max_i])
+        phase_at_max = float(phase_deg[max_i])
+    else:
+        mean_coh = max_coh = max_freq = phase_at_max = 0.0
+
+    band_metrics = []
+    band_parts = []
+    for label, lo, hi in COHERENCE_BANDS:
+        mask = (freqs >= lo) & (freqs <= hi) & (freqs > 0)
+        value = float(np.mean(coherence[mask])) if np.any(mask) else None
+        band_metrics.append({
+            "label": label,
+            "low_hz": lo,
+            "high_hz": hi,
+            "coherence": value,
+        })
+        band_parts.append(
+            "%s %s" % (label, "—" if value is None else "%.2f" % value)
+        )
+
+    high_ratio = (
+        float(np.mean(coherence[valid] >= threshold) * 100.0)
+        if np.any(valid) else 0.0
+    )
+    high_ranges = _coherence_high_ranges(freqs, coherence, threshold)
+    if high_ranges:
+        range_text = "；".join(
+            "%.1f–%.1f Hz (峰值 %.2f)" % (
+                item["low_hz"], item["high_hz"], item["max_coherence"]
+            )
+            for item in high_ranges
+        )
+    else:
+        range_text = "未发现连续高相干频段"
+
+    coh_x, coh_y = _coherence_pack(freqs, coherence)
+    phase_x, phase_y = _coherence_pack(freqs, phase_deg)
+    cop_x, cop_y = _coherence_pack(
+        freqs, coherent_output, positive_only=True
+    )
+    series = [
+        {
+            "name": "相干度 γ²（AIN1×AIN2）",
+            "x": coh_x, "y": coh_y,
+            "xlabel": "频率 (Hz)",
+            "ylabel": "幅值平方相干 γ²（0–1）",
+            "color": "#4f8cff",
+        },
+        {
+            "name": "相位差（AIN2 相对 AIN1）",
+            "x": phase_x, "y": phase_y,
+            "xlabel": "频率 (Hz)",
+            "ylabel": "相位差 (°)",
+            "color": "#fbbf24",
+        },
+        {
+            "name": "相干输出功率（AIN2）",
+            "x": cop_x, "y": cop_y,
+            "xlabel": "频率 (Hz)",
+            "ylabel": "相干输出功率 PSD",
+            "color": "#34d399",
+        },
+    ]
+    summary = [
+        "双通道：AIN1（参考）× AIN2（响应） · 段长 %.2f s · %d 段 · %s聚合"
+        % (seg_s, len(pxx_list),
+           "均值" if aggregate == "mean" else "中位数"),
+        "相干度：均值 %.3f · 最大 %.3f @ %.1f Hz · 相位 %+.1f°"
+        % (mean_coh, max_coh, max_freq, phase_at_max),
+        "高相干频点占比 %.1f%%（阈值 γ² ≥ %.2f）" % (high_ratio, threshold),
+        "频带平均相干：%s" % " · ".join(band_parts),
+        "高相干频段（γ² ≥ %.2f）：%s" % (threshold, range_text),
+        "说明：γ² 接近 1 表示两通道在该频率具有稳定线性共同成分，不单独证明泄漏；请与底噪样本对照。",
+    ]
+    return {
+        "ok": True,
+        "channel_pair": "AIN1-AIN2",
+        "reference_channel": "AIN1",
+        "response_channel": "AIN2",
+        "fs": fs,
+        "nyquist_hz": 0.5 * fs,
+        "segment_s": seg_s,
+        "aggregate": aggregate,
+        "nperseg": nperseg,
+        "window": window,
+        "coherence_threshold": threshold,
+        "n_segments": len(pxx_list),
+        "n_used": len(pxx_list),
+        "series": series,
+        "summary": summary,
+        "metrics": {
+            "mean_coherence": mean_coh,
+            "max_coherence": max_coh,
+            "max_coherence_freq_hz": max_freq,
+            "phase_at_max_deg": phase_at_max,
+            "high_threshold": threshold,
+            "high_coherence_ratio": high_ratio,
+            "band_coherence": band_metrics,
+            "high_bands": high_ranges,
+        },
+    }
+
+
 # --------------------------------------------------------------------------- #
 # 信号物化
 # --------------------------------------------------------------------------- #
@@ -1551,6 +1795,11 @@ def _run_algorithm(entry, sig_cfg):
         if input_mode == "two_signal":
             lag = int(params.pop("lag_samples"))
             kwargs = {"x": x, "y": np.roll(x, lag)}
+            if entry.get("needs_fs"):
+                kwargs["fs"] = fs
+            for k, v in params.items():
+                if v is not None:
+                    kwargs[k] = v
         elif input_mode == "interp":
             k = max(2, int(params.pop("upsample")))
             xp = np.arange(len(x), dtype=np.float64)
@@ -2226,6 +2475,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_batch_job_start(body)
         if parsed.path == "/api/psd":
             return self._handle_psd(body)
+        if parsed.path == "/api/coherence":
+            return self._handle_coherence(body)
         if parsed.path == "/api/ai/analyze":
             return self._handle_ai_analyze(body)
         if parsed.path == "/api/param-presets":
@@ -2392,6 +2643,73 @@ class Handler(BaseHTTPRequestHandler):
                     signal_label=signal_label,
                 )
             return self._send_json(payload)
+        except Exception as e:
+            if run_id is not None:
+                _db_call(
+                    state_db.finish_analysis_run,
+                    run_id,
+                    "failed",
+                    duration_ms=(time.perf_counter() - started_at) * 1000.0,
+                    error_message=str(e),
+                )
+            return self._send_json({"ok": False, "error": str(e)}, 500)
+
+    def _handle_coherence(self, body):
+        run_id = None
+        started_at = time.perf_counter()
+        try:
+            req = json.loads(body.decode("utf-8")) if body else {}
+            sig = req.get("signal") or {}
+            params = req.get("params") or {}
+            stype = sig.get("type")
+            if stype == "upload":
+                path = _resolve_upload(sig.get("id"))
+                dataset_ref = "upload/" + str(sig.get("id") or "")
+            elif stype == "csv" and sig.get("path"):
+                path = _resolve_dataset(sig.get("path"))
+                dataset_ref = sig.get("path")
+            else:
+                raise ValueError("双通道相干分析需要先在左侧选择本地 CSV 或上传文件")
+            run_id = _db_call(
+                state_db.create_analysis_run,
+                "coherence",
+                "coherence",
+                dataset_ref,
+                sig,
+                params,
+            )
+            payload = _coherence_payload(path, params)
+            duration_ms = (time.perf_counter() - started_at) * 1000.0
+            signal_label = (
+                _dataset_display_path(dataset_ref)
+                if dataset_ref and not dataset_ref.startswith("upload/")
+                else "上传文件·" + os.path.basename(path)
+            )
+            payload["run_id"] = run_id
+            if run_id is not None:
+                _db_call(
+                    state_db.finish_analysis_run,
+                    run_id,
+                    "completed",
+                    duration_ms=duration_ms,
+                    signal_label=signal_label,
+                    summary={
+                        "series": [item.get("name") for item in payload.get("series", [])],
+                        "metrics": payload.get("metrics", {}),
+                        "summary": payload.get("summary", []),
+                    },
+                )
+            return self._send_json(payload)
+        except ValueError as e:
+            if run_id is not None:
+                _db_call(
+                    state_db.finish_analysis_run,
+                    run_id,
+                    "failed",
+                    duration_ms=(time.perf_counter() - started_at) * 1000.0,
+                    error_message=str(e),
+                )
+            return self._send_json({"ok": False, "error": str(e)}, 400)
         except Exception as e:
             if run_id is not None:
                 _db_call(

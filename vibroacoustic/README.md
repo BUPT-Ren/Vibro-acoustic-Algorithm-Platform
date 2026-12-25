@@ -9,7 +9,7 @@
 | 文件 | 包含算法 |
 | --- | --- |
 | `fft.py` | DFT、Cooley-Tukey 递归/迭代 FFT、rfft、窗函数、功率谱（从零实现） |
-| `basic_dsp.py` | STFT、自相关、互相关、Welch PSD、IIR/FIR 差分方程（参考 scipy 开源实现） |
+| `basic_dsp.py` | STFT、自相关、互相关、Welch PSD、双通道相干分析、IIR/FIR 差分方程（参考 scipy 开源实现） |
 | `denoise.py` | 去趋势、Hampel、带通、SVD 去噪、小波去噪、SSA 奇异谱分析 |
 | `spectral_enhance.py` | Hilbert 包络、包络谱、倒谱、包络峭度选带、Fast Kurtogram（简化） |
 | `decompose.py` | EMD、VMD、EWT 经验小波变换、SST 同步压缩变换、CWT 尺度图 |

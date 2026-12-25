@@ -93,12 +93,13 @@ Hub。Compose 已设置固定的英文项目名 `vibroacoustic-platform`，因�
 （配置项见 `.env.example`）：
 
 ```dotenv
-VIBRO_BASE_IMAGE=docker.m.daocloud.io/library/python:3.11-slim
+VIBRO_BASE_IMAGE=docker.1ms.run/library/python:3.11-slim
 VIBRO_PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 ```
 
 修改后重新执行 `docker compose up -d --build`。首次构建需要下载基础镜像和
-Python 依赖，耗时会明显长于后续增量构建。
+Python 依赖，耗时会明显长于后续增量构建。第三方镜像源可用性可能变化，若地址
+失效请更换为当前可访问的 Docker 镜像源。
 
 临时对外演示时，可在 `.env` 中启用访问认证：
 

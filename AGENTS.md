@@ -5,7 +5,7 @@
 
 ## 1. 项目概览
 
-- 核心算法：`vibroacoustic/` Python 包，9 个子模块；Web 算法目录当前收录 43 个入口，核心依赖仅 numpy/scipy。
+- 核心算法：`vibroacoustic/` Python 包，9 个子模块；Web 算法目录当前收录 44 个入口，核心依赖仅 numpy/scipy。
 - Web 前端：`webapp/`，标准库 `http.server` 后端 + SQLite 状态库 + 深色仪表盘前端，零第三方 Web 框架。
 - 部署运行：`Dockerfile`、`docker-compose.yml`、`deploy/` 与 `scripts/deploy/`，提供健康检查、结构化日志和备份恢复。
 - 文档：仓库根目录的 Markdown 文档与 `notes/` 下的数学推导。
@@ -78,7 +78,7 @@ python webapp/server.py
 ```
 
 浏览器打开 http://127.0.0.1:8000，冒烟检查：
-`GET /api/catalog` 应返回 43 个算法入口；`POST /api/run` 应能跑通一个合成信号算法。
+`GET /api/catalog` 应返回 44 个算法入口；`POST /api/run` 应能跑通一个合成信号算法。
 
 部署运行层：
 

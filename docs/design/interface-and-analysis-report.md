@@ -1,7 +1,7 @@
 # vibroacoustic 算法库接口说明与分析报告
 
-> 更新时间：2026-11-13
-> 范围：`vibroacoustic` 包内全部 42 个公开接口
+> 更新时间：2026-12-22
+> 范围：Web 算法目录 44 个入口、双通道相干专用接口及 Python 包公开函数
 > 验证数据：放散7（正常：稳压-3KPA.csv；泄漏：放-3KPA.csv），采样率 1.024 MHz
 >
 > 配套图文版：
@@ -20,7 +20,7 @@
 ```text
 vibroacoustic/
 ├── fft.py              基础谱分析（DFT/FFT/窗/功率谱，从零实现）
-├── basic_dsp.py        基础数字信号处理（STFT/相关/Welch/滤波）
+├── basic_dsp.py        基础数字信号处理（STFT/相关/Welch/双通道相干/滤波）
 ├── denoise.py          去噪与预处理（去趋势/Hampel/带通/SVD/小波/SSA）
 ├── spectral_enhance.py 谱增强与解调（包络/倒谱/峭度选带/Kurtogram）
 ├── decompose.py        自适应分解与时频（EMD/VMD/EWT/SST/CWT）
@@ -57,6 +57,8 @@ vibroacoustic/
 | basic_dsp | autocorr | x | 一维自相关 | numpy |
 | basic_dsp | cross_corr | x, y | 一维互相关（居中） | numpy |
 | basic_dsp | welch_psd | x, fs, nperseg, noverlap, window | (freqs, psd) | numpy |
+| basic_dsp | coherence_analysis | x, y, fs, nperseg, noverlap, window | dict（相干度/相位/相干输出等） | numpy/scipy |
+| basic_dsp | magnitude_squared_coherence | x, y, fs, nperseg, noverlap, window | (freqs, coherence) | numpy/scipy |
 | basic_dsp | lfilter | b, a, x | 一维滤波结果 | numpy |
 | basic_dsp | fir_filter | b, x | 一维卷积结果 | numpy |
 | denoise | detrend_demean | x | 一维去均值去趋势信号 | scipy |
@@ -155,6 +157,19 @@ vibroacoustic/
 - 输入：`x`：信号；`fs`：采样率；`nperseg`：每段长度；`noverlap`：重叠点数（默认一半）；`window`：窗
 - 输出：`(freqs, psd)` 单边功率谱密度
 - 分析：Welch 平均周期图——分帧、加窗、各帧周期图平均，显著降低功率谱估计方差。`nperseg` 越大频率分辨率越高但方差越大，需权衡。这是本项目最常用的谱估计接口。
+
+#### coherence_analysis(x, y, fs, nperseg=256, noverlap=None, window="hann")
+
+- 输入：`x` 参考通道、`y` 响应通道；`fs` 采样率；`nperseg` Welch 子窗长度；`noverlap` 重叠点数；`window` 窗函数
+- 输出：字典，包含 `f`、`coherence`（幅值平方相干 γ²，0–1）、`phase_deg`（互谱相位差）、`coherent_output_psd`（Pyy·γ²）、`pxx`、`pyy` 和 `csd`
+- 分析：分别计算两通道自功率谱和互功率谱，再按 γ² = |Pxy|²/(Pxx·Pyy) 得到频域相干度。γ² 接近 1 表示两通道在该频率具有稳定线性共同成分，接近 0 表示独立噪声、信噪比低或关系非平稳。相位差是 y 相对 x 的角度，仅在 γ² 高时有解释意义。
+- 初测：蚌埠直管与回弯同工况底噪/泄漏在 1 kHz 以下都有很强的共同低频相干，整体 γ² 差异较小；该指标更适合作为双通道质量控制、共同源识别和辅助特征，不能单独作为泄漏判据。
+
+#### magnitude_squared_coherence(x, y, fs, nperseg=256, noverlap=None, window="hann")
+
+- 输入：同 `coherence_analysis`
+- 输出：`(freqs, coherence)` 二元组，适合快速调用和算法目录演示
+- 分析：`coherence_analysis` 的轻量封装，只返回频率轴与 γ²。Web 工作台另有 `/api/coherence` 专用接口，用于直接读取 AIN1/AIN2 CSV、跨段聚合和输出三张交互图。
 
 #### lfilter(b, a, x)
 

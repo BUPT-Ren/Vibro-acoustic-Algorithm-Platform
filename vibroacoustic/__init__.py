@@ -35,6 +35,8 @@ from .basic_dsp import (
     autocorr,  # 自相关
     cross_corr,  # 互相关
     welch_psd,  # Welch 平均周期图功率谱
+    coherence_analysis,  # 双通道相干度、相位差和相干输出功率
+    magnitude_squared_coherence,  # 双通道幅值平方相干函数
     lfilter,  # IIR 滤波（直接型 II 转置）
     fir_filter,  # FIR 滤波（直接卷积）
 )
@@ -111,6 +113,8 @@ __all__ = [
     "autocorr",
     "cross_corr",
     "welch_psd",
+    "coherence_analysis",
+    "magnitude_squared_coherence",
     "lfilter",
     "fir_filter",
     # denoise 模块的公共函数

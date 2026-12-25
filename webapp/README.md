@@ -1,6 +1,6 @@
 # vibroacoustic 算法 Web 前端
 
-把 `vibroacoustic` 包里当前收录的 43 个算法入口、9 个分组包装成浏览器里可以直接调用的
+把 `vibroacoustic` 包里当前收录的 44 个算法入口、9 个分组包装成浏览器里可以直接调用的
 全栈工作台：支持合成/本地/上传信号、PSD、批量对比、SQLite 状态库、后台任务与缓存、
 AI 结果解读，以及曲线 / 热力图 / 表格 / 完整流水线图。
 
@@ -50,6 +50,7 @@ python -m scripts.deploy.runtime_ctl stop
 - `POST /api/batch/jobs` 创建后台批量任务并立即返回 `job_id`；`GET /api/batch/jobs/<id>` 查询进度；`GET /api/batch/jobs/<id>/result` 获取最终结果
 - `POST /api/batch` 兼容旧调用方式：内部同样使用后台任务和结果缓存，但等待完成后直接返回结果
 - `POST /api/psd` 计算单边 PSD（Welch / 周期图 / 多窗谱 / Burg），支持 AIN1/AIN2、分段聚合与爆发段筛选
+- `POST /api/coherence` 计算双通道相干性，返回 AIN1×AIN2 幅值平方相干 γ²、相位差、相干输出功率和频带摘要
 - `GET /api/ai/status` 返回 AI 是否已配置、当前模型与服务地址
 - `POST /api/ai/analyze` 把当前结果的结构化摘要发送给 AI，并返回中文解读
 - `GET /api/param-presets`、`POST /api/param-presets`、`DELETE /api/param-presets/<id>` 读取、保存和删除参数方案
@@ -191,6 +192,22 @@ SNR 使用分段稳健估计：最高 10% 分段 RMS 作为信号参考，最低
 - 爆发段模式：按当前分段长度计算 RMS，再按阈值筛选高能量段，适合间歇性泄漏；
 - 可选第二种方法叠加对比，图表支持缩放、平移、悬停读数与导出 PNG。
 
+## 双通道相干分析
+
+本地数据或上传文件为双通道 CSV 时显示“双通道相干分析”面板，直接读取 AIN1 与
+AIN2，以 AIN1 为参考、AIN2 为响应：
+
+- 方法：Welch 自谱/互谱估计，可选 Hann/Hamming/Blackman 窗、每段点数和跨段聚合；
+- 输出：幅值平方相干 γ²（0–1）、互谱相位差（−180°～180°）和相干输出功率 Pyy·γ²；
+- 摘要：相干度均值/最大峰、最大峰频率与相位、高相干频点占比、四个频带平均相干和
+  连续高相干频段；
+- 单通道 CSV 会明确报错；双通道数据必须时间同步。
+
+γ² 接近 1 表示两个传感器在该频率具有稳定线性共同成分，不等于一定是泄漏；
+泵、阀、电源或共同环境噪声也会产生高相干。应固定同一口径、压力和分段参数，
+分别运行底噪与泄漏文件，再比较频带平均相干和新增高相干频段。相位差只有在
+γ² 较高时才可解释。
+
 ## AI 结果解读
 
 页面底部“⑥ AI 结果解读”可分析当前算法、PSD 或批量对比结果。模型密钥只从后端环境变量或项目根目录的 `.env` 读取，不会写入前端。
@@ -273,6 +290,7 @@ VIBRO_AI_MODEL=deepseek-chat
 python -m compileall -q vibroacoustic webapp
 python -c "import vibroacoustic"
 node --check webapp/static/app.js
+python -m scripts.verification.verify_coherence
 python -m scripts.verification.verify_batch_queue
 python -m scripts.verification.verify_deployment_runtime
 ```
@@ -284,4 +302,4 @@ python -m scripts.verification.verify_deployment_runtime
 Invoke-RestMethod http://127.0.0.1:8000/api/health | ConvertTo-Json -Depth 6
 ```
 
-当前应返回 `43`。浏览器冒烟测试还应检查：算法运行、PSD 出图、批量对比、AI 状态接口和 `.env` 未进入 Git。
+当前应返回 `44`。浏览器冒烟测试还应检查：算法运行、PSD 出图、双通道相干三张图、批量对比、AI 状态接口和 `.env` 未进入 Git。

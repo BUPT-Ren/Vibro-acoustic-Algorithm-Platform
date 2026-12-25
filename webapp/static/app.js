@@ -23,6 +23,8 @@ const state = {
   lastResult: null,
   lastPsd: null,
   lastPsdRequest: null,
+  lastCoherence: null,
+  lastCoherenceRequest: null,
   history: [],
   paramPresets: {},
   aiUpdated: { algorithm: 0, psd: 0, batch: 0 },
@@ -122,6 +124,7 @@ async function init() {
     renderParamPresets();
     initBatch();
     initPsd();
+    initCoherence();
     initAi();
     await refreshPreview();
   } catch (e) {
@@ -552,6 +555,7 @@ function bindEvents() {
     const showDataTools = tab === "dataset" || tab === "upload";
     $("#batchCard").classList.toggle("hidden", !showDataTools);
     $("#psdCard").classList.toggle("hidden", !showDataTools);
+    $("#coherenceCard").classList.toggle("hidden", !showDataTools);
     updatePreprocessHint();
     if (showDataTools) {
       $("#psdCard").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1064,6 +1068,12 @@ function initPsd() {
     thr.disabled = !burst.checked;
   });
   $("#psdRunBtn").addEventListener("click", runPsd);
+}
+
+function initCoherence() {
+  if (!$("#coherenceCard")) return;
+  document.querySelectorAll("#coherenceCard select").forEach(enhanceNativeSelect);
+  $("#coherenceRunBtn").addEventListener("click", runCoherence);
 }
 
 function enhanceNativeSelect(select, config) {
@@ -1627,6 +1637,131 @@ function renderPsd(data) {
   toolbar.appendChild(reset);
   toolbar.appendChild(exp);
   wrap.appendChild(toolbar);
+}
+
+async function runCoherence() {
+  const signal = currentSignalConfig();
+  if (!signal || (signal.type !== "csv" && signal.type !== "upload")) {
+    $("#coherenceStatus").textContent = "请先在左侧选择本地数据或上传文件。";
+    return;
+  }
+  const params = {
+    segment_s: parseFloat($("#coherenceSegment").value),
+    nperseg: parseInt($("#coherenceNperseg").value, 10),
+    window: $("#coherenceWindow").value,
+    aggregate: $("#coherenceAggregate").value,
+    coherence_threshold: parseFloat($("#coherenceThreshold").value),
+  };
+  const btn = $("#coherenceRunBtn");
+  btn.disabled = true;
+  btn.textContent = "计算中…";
+  $("#coherenceStatus").textContent = "读取 AIN1/AIN2 并分段计算相干性，请稍候…";
+  $("#coherenceSummary").textContent = "";
+  $("#coherenceChartWrap").innerHTML = "";
+  try {
+    const data = await jsonPost("api/coherence", { signal: signal, params: params });
+    if (!data.ok) throw new Error(data.error || "未知错误");
+    state.lastCoherence = data;
+    state.lastCoherenceRequest = { signal: signal, params: params };
+    renderCoherence(data);
+    $("#coherenceStatus").textContent =
+      "完成：AIN1 × AIN2 · " + data.n_segments + " 段 · " +
+      (data.window || "") + " 窗 · nperseg " + data.nperseg;
+  } catch (e) {
+    $("#coherenceStatus").textContent = "相干分析失败：" + e.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "运行相干分析";
+  }
+}
+
+function renderCoherence(data) {
+  $("#coherenceSummary").innerHTML = (data.summary || []).join("<br>");
+  const wrap = $("#coherenceChartWrap");
+  wrap.innerHTML = "";
+  const grid = document.createElement("div");
+  grid.className = "batch-charts";
+  wrap.appendChild(grid);
+  const series = data.series || [];
+  appendCoherenceChart(
+    grid,
+    "幅值平方相干 γ²",
+    "范围 0–1；越接近 1 表示 AIN1 与 AIN2 在该频率具有稳定线性共同成分。",
+    series[0],
+    false,
+    "coherence_msc.png",
+    { lo: 0, hi: 1 }
+  );
+  appendCoherenceChart(
+    grid,
+    "互谱相位差",
+    "AIN2 相对 AIN1 的相位角；仅在 γ² 较高的频段具有解释意义。",
+    series[1],
+    false,
+    "coherence_phase.png",
+    { lo: -180, hi: 180 }
+  );
+  appendCoherenceChart(
+    grid,
+    "相干输出功率（AIN2）",
+    "Pyy·γ²，表示 AIN2 中可由 AIN1 线性解释的功率部分；纵轴对数。",
+    series[2],
+    true,
+    "coherence_output_psd.png",
+    null
+  );
+}
+
+function appendCoherenceChart(container, title, note, series, yLog, filename, fixedY) {
+  const card = document.createElement("div");
+  card.className = "batch-chart-card";
+  const head = document.createElement("h3");
+  head.textContent = title;
+  card.appendChild(head);
+  const desc = document.createElement("p");
+  desc.className = "hint";
+  desc.textContent = note;
+  card.appendChild(desc);
+  if (!series || !series.x || !series.x.length) {
+    const empty = document.createElement("p");
+    empty.className = "hint";
+    empty.textContent = "没有可绘制的数据。";
+    card.appendChild(empty);
+    container.appendChild(card);
+    return;
+  }
+  const canvas = document.createElement("canvas");
+  card.appendChild(canvas);
+  drawLine(canvas, [series], null, 330, yLog, true, true, title, fixedY);
+  const toolbar = document.createElement("div");
+  toolbar.className = "plot-toolbar";
+  const hint = document.createElement("span");
+  hint.className = "plot-hint";
+  hint.textContent = "滚轮缩放横轴 · Shift+滚轮缩放纵轴 · 拖动平移 · 双击复位";
+  const reset = document.createElement("button");
+  reset.type = "button";
+  reset.className = "mini-btn";
+  reset.textContent = "复位";
+  reset.addEventListener("click", () => {
+    const chart = canvas._chart;
+    if (!chart) return;
+    chart.view = { min: chart.dataMin, max: chart.dataMax };
+    chart.yView = null;
+    chart.hover = null;
+    renderLineChart(canvas);
+  });
+  const exp = document.createElement("button");
+  exp.type = "button";
+  exp.className = "mini-btn";
+  exp.textContent = "导出 PNG";
+  exp.addEventListener("click", () => {
+    downloadDataUrl(canvas.toDataURL("image/png"), filename);
+  });
+  toolbar.appendChild(hint);
+  toolbar.appendChild(reset);
+  toolbar.appendChild(exp);
+  card.appendChild(toolbar);
+  container.appendChild(card);
 }
 
 function renderBatchFiles() {
@@ -2888,7 +3023,7 @@ function yAxisFor(series, yLog) {
   return { log: false, lo: a.lo, hi: a.hi, ticks: a.ticks };
 }
 
-function drawLine(canvas, series, peaks, height, yLog, interactive, xLog, title) {
+function drawLine(canvas, series, peaks, height, yLog, interactive, xLog, title, fixedY) {
   if (interactive !== false && !canvas._overlay) {
     const parent = canvas.parentElement;
     const wrap = document.createElement("div");
@@ -2907,6 +3042,7 @@ function drawLine(canvas, series, peaks, height, yLog, interactive, xLog, title)
     yLog: !!yLog,
     xLog: !!xLog,
     title: title || "",
+    fixedY: fixedY || null,
     interactive: interactive !== false,
     view: null,
     hover: null,
@@ -3037,7 +3173,17 @@ function renderLineChart(canvas) {
   canvas.setAttribute("aria-label",
     (yl || "曲线") + "；横轴 " + (xl || "数值") +
     "；刻度 " + xTickItems.map((item) => item.label).join("、"));
-  const autoYa = yAxisFor(filtered, chart.yLog);
+  let autoYa;
+  if (chart.fixedY && !chart.yLog) {
+    autoYa = {
+      log: false,
+      lo: chart.fixedY.lo,
+      hi: chart.fixedY.hi,
+      ticks: niceTicks(chart.fixedY.lo, chart.fixedY.hi, 5),
+    };
+  } else {
+    autoYa = yAxisFor(filtered, chart.yLog);
+  }
   chart.yOuter = { lo: autoYa.lo, hi: autoYa.hi };
   let ya = null;
   if (chart.yView) {

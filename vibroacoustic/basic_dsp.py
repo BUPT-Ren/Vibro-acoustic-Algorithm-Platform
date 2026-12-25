@@ -7,6 +7,7 @@
 - autocorr     自相关（Wiener-Khinchin 定理，FFT 实现）
 - cross_corr   互相关（FFT 实现）
 - welch_psd    Welch 平均周期图功率谱密度（参考 scipy.signal.welch）
+- coherence_analysis / magnitude_squared_coherence  双通道频域相干分析
 - lfilter      IIR 直接型 II 转置差分方程（参考 scipy.signal.lfilter 公式）
 - fir_filter   FIR 直接卷积（源码级双重循环）
 
@@ -231,6 +232,90 @@ def welch_psd(x, fs, nperseg=256, noverlap=None, window="hann"):
     return freqs, psd
 
 
+def coherence_analysis(x, y, fs, nperseg=256, noverlap=None, window="hann"):
+    """双通道频域相干分析。
+
+    以 x 为参考通道、y 为响应通道，计算：
+
+    - 幅值平方相干函数 γ²(f) = |Pxy(f)|² / (Pxx(f) · Pyy(f))，范围 0～1；
+    - 互谱相位差 angle(Pxy)，单位度；
+    - 相干输出功率 Pyy(f) · γ²(f)，表示 y 中可由 x 线性解释的部分。
+
+    Parameters
+    ----------
+    x, y : array_like
+        两个等长或长度接近的一维实信号；长度不同时取共同长度。
+    fs : float
+        采样率，单位 Hz，必须大于 0。
+    nperseg : int, optional
+        每段参与 Welch 平均的点数。越大频率分辨率越高、方差越大。
+    noverlap : int or None, optional
+        相邻段重叠点数；None 时默认 nperseg // 2。
+    window : str, optional
+        Welch 窗函数，推荐 ``"hann"``、``"hamming"`` 或 ``"blackman"``。
+
+    Returns
+    -------
+    dict
+        包含 ``f``、``coherence``、``phase_deg``、``coherent_output_psd``、
+        ``pxx``、``pyy`` 和 ``csd``。
+    """
+    from scipy import signal as sg
+
+    x = np.asarray(x, dtype=np.float64).ravel()
+    y = np.asarray(y, dtype=np.float64).ravel()
+    n = min(len(x), len(y))
+    if n < 16:
+        raise ValueError("相干分析至少需要 16 个样本点")
+    fs = float(fs)
+    if fs <= 0:
+        raise ValueError("fs 必须大于 0")
+    nper = int(min(max(int(nperseg), 16), n))
+    if noverlap is None:
+        noverlap = nper // 2
+    if noverlap < 0 or noverlap >= nper:
+        raise ValueError("noverlap 必须满足 0 <= noverlap < nperseg")
+
+    kwargs = {
+        "fs": fs,
+        "window": window,
+        "nperseg": nper,
+        "noverlap": int(noverlap),
+        "detrend": "linear",
+        "scaling": "density",
+    }
+    f, pxx = sg.welch(x[:n], **kwargs)
+    _, pyy = sg.welch(y[:n], **kwargs)
+    _, pxy = sg.csd(x[:n], y[:n], **kwargs)
+    denom = np.maximum(pxx * pyy, 1e-30)
+    coherence = np.clip((np.abs(pxy) ** 2) / denom, 0.0, 1.0)
+    phase_deg = np.degrees(np.angle(pxy))
+    coherent_output = pyy * coherence
+    return {
+        "f": np.asarray(f, dtype=np.float64),
+        "coherence": coherence,
+        "phase_deg": phase_deg,
+        "coherent_output_psd": coherent_output,
+        "pxx": pxx,
+        "pyy": pyy,
+        "csd": pxy,
+    }
+
+
+def magnitude_squared_coherence(
+    x, y, fs, nperseg=256, noverlap=None, window="hann"
+):
+    """返回双通道幅值平方相干函数 ``(freqs, coherence)``。
+
+    该函数适合算法目录和快速调用；需要相位差或相干输出功率时请使用
+    :func:`coherence_analysis`。
+    """
+    result = coherence_analysis(
+        x, y, fs, nperseg=nperseg, noverlap=noverlap, window=window
+    )
+    return result["f"], result["coherence"]
+
+
 def lfilter(b, a, x):
     """IIR 滤波（直接型 II 转置差分方程，与 scipy.signal.lfilter 同公式）。
 
@@ -345,6 +430,15 @@ if __name__ == "__main__":
     f, p = welch_psd(sig, fs, nperseg=512)
     # 打印谱峰频率（期望约 120 Hz）
     print("Welch 峰值频率:", round(f[np.argmax(p)], 1), "Hz")
+
+    # 双通道相干：x/y 共享 120 Hz 正弦，同时各自叠加独立噪声
+    common = np.sin(2 * np.pi * 120 * t)
+    coh_x = common + 0.25 * rng.standard_normal(len(t))
+    coh_y = 0.8 * common + 0.25 * rng.standard_normal(len(t))
+    coh_f, coh = magnitude_squared_coherence(coh_x, coh_y, fs, nperseg=512)
+    # 打印相干度最高的频率（期望约 120 Hz）
+    print("相干峰值频率:", round(coh_f[np.argmax(coh)], 1), "Hz",
+          "相干度:", round(float(np.max(coh)), 3))
 
     # STFT 与自相关
     fr, tt, S = stft(sig, fs, nperseg=256)

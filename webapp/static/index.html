@@ -25,7 +25,7 @@
     <div class="guide-body">
       <p>基本流程：左侧选择信号（合成 / 本地数据 / 上传文件）→ 选择算法 → 调整参数 → 运行 → 查看结果。</p>
       <p>曲线图：滚轮缩放横轴，Shift+滚轮缩放纵轴，拖动平移，双击复位，鼠标悬停可读取坐标值。</p>
-      <p>本地数据/上传文件支持“PSD 分析”；批量对比固定使用第一传感器 AIN1，可选择 PSD 算法、分段与聚合方式，并查看滑动 RMS、PSD、实倒谱、包络倒谱和爆发段谱。</p>
+      <p>本地数据/上传文件支持“PSD 分析”和“双通道相干分析”；批量对比固定使用第一传感器 AIN1，可选择 PSD 算法、分段与聚合方式，并查看滑动 RMS、PSD、实倒谱、包络倒谱和爆发段谱。</p>
       <p>本地数据或上传文件时会出现“批量对比”；默认载入放散7 标注文件，也可搜索并多选任意本地 CSV、逐项修改标签。</p>
       <p>每次运行会进入“运行历史”，可一键回放；参数可保存成方案；结果可导出 PNG / CSV / JSON。</p>
     </div>
@@ -357,6 +357,109 @@
         <div id="psdStatus" class="muted"></div>
         <div id="psdSummary" class="summary-box"></div>
         <div id="psdChartWrap" class="plot-wrap"></div>
+      </div>
+
+      <div class="card coherence-card hidden" id="coherenceCard">
+        <div class="result-head">
+          <h2>双通道相干分析</h2>
+          <button type="button" id="coherenceRunBtn" class="run-btn">运行相干分析</button>
+        </div>
+        <p class="algo-desc">直接读取当前双通道 CSV 的 AIN1 与 AIN2，以 AIN1 为参考、AIN2 为响应，计算幅值平方相干 γ²、互谱相位差和相干输出功率。单通道文件无法运行。</p>
+        <div class="grid2">
+          <div>
+            <label>分段长度</label>
+            <select id="coherenceSegment" title="文件先按该时长切段，每段内再用 Welch 子窗估计互谱和自谱，最后跨段聚合。段越短可得到更多样本段，但每段频率分辨率受子窗点数限制。">
+              <option value="0.25">0.25 s</option>
+              <option value="0.5" selected>0.5 s</option>
+              <option value="1">1 s</option>
+              <option value="2">2 s</option>
+            </select>
+          </div>
+          <div>
+            <label>Welch 每段点数</label>
+            <select id="coherenceNperseg" title="每段内 Welch 子窗长度。1.024 MHz 下 16384 点约 62.5 Hz 分辨率，点数越大分辨率越高、方差越大。">
+              <option value="4096">4096</option>
+              <option value="8192">8192</option>
+              <option value="16384" selected>16384</option>
+              <option value="32768">32768</option>
+              <option value="65536">65536</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid2">
+          <div>
+            <label>窗函数</label>
+            <select id="coherenceWindow" title="Welch 估计自谱和互谱时使用的窗函数；无特殊理由用 Hann。">
+              <option value="hann" selected>Hann</option>
+              <option value="hamming">Hamming</option>
+              <option value="blackman">Blackman</option>
+            </select>
+          </div>
+          <div>
+            <label>跨段聚合</label>
+            <select id="coherenceAggregate" title="先保留每段的自谱和互谱，再聚合计算相干度。均值是标准 Welch 平均；中位数对突发段更稳健。">
+              <option value="mean" selected>均值（标准）</option>
+              <option value="median">中位数（抗爆发）</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid2">
+          <div>
+            <label>高相干阈值 γ²</label>
+            <select id="coherenceThreshold" title="用于统计高相干频点占比和连续高相干频段；不改变相干曲线本身。">
+              <option value="0.3">0.30</option>
+              <option value="0.5" selected>0.50</option>
+              <option value="0.7">0.70</option>
+            </select>
+          </div>
+        </div>
+        <details class="psd-help">
+          <summary>参数说明与结果解读</summary>
+          <div class="psd-help-body">
+            <table>
+              <thead>
+                <tr><th>项目</th><th>详细说明</th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>双通道要求</td>
+                  <td>直接读取 CSV 的第二、三列 AIN1/AIN2，两个传感器应同步采集。若文件只有单通道，会返回明确错误，不会用 AIN1 自相干代替。</td>
+                </tr>
+                <tr>
+                  <td>相干度 γ²</td>
+                  <td>γ² = |Pxy|² / (Pxx·Pyy)，范围 0–1。接近 1 表示 AIN1 与 AIN2 在该频率有稳定线性共同成分；接近 0 表示两通道基本独立、信噪比低或关系非平稳。相干高不等于一定是泄漏，泵、阀、电源和共同环境噪声也可能相干。</td>
+                </tr>
+                <tr>
+                  <td>相位差</td>
+                  <td>AIN2 相对 AIN1 的互谱相位角，范围约 −180°～+180°。只有在 γ² 较高时相位才稳定可解释；低相干频率的相位基本是噪声。</td>
+                </tr>
+                <tr>
+                  <td>相干输出功率</td>
+                  <td>Pyy·γ²，表示 AIN2 中可由 AIN1 线性解释的功率部分。它仍是 AIN2 的输出量，不等于总功率，也不能代替双通道各自的 PSD。</td>
+                </tr>
+                <tr>
+                  <td>分段长度</td>
+                  <td>把文件切成若干段，每段内用 Welch 子窗估计自谱和互谱；段数越多估计越稳定。建议至少保留 5–10 段，短文件可把段长降到 0.25/0.5 s。</td>
+                </tr>
+                <tr>
+                  <td>每段点数 / 窗函数</td>
+                  <td>决定单次 FFT 的频率分辨率和泄漏；点数越大分辨率越高但平均次数减少、方差增大。Hann 适合通用场景，Blackman 旁瓣更低但主瓣更宽。</td>
+                </tr>
+                <tr>
+                  <td>跨段聚合</td>
+                  <td>均值是标准 Welch 自适应平均；中位数对短时爆发更稳健。若泄漏只出现在少数段，均值会保留其贡献，中位数可能把它压掉，建议两种都试。</td>
+                </tr>
+                <tr>
+                  <td>高相干阈值</td>
+                  <td>只用于摘要统计：高相干频点占比和连续高相干频段。判断泄漏时建议在同一口径、压力下分别运行底噪和泄漏文件，重点对比 0–1k、1–10k、10–100k、100–500k 的频带平均相干和新增高相干频段。</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </details>
+        <div id="coherenceStatus" class="muted"></div>
+        <div id="coherenceSummary" class="summary-box"></div>
+        <div id="coherenceChartWrap" class="plot-wrap"></div>
       </div>
 
       <div class="card batch-card hidden" id="batchCard">
