@@ -52,6 +52,7 @@ from .denoise import (
 from .spectral_enhance import (
     hilbert_envelope,  # Hilbert 包络
     envelope_spectrum,  # 包络谱
+    envelope_spectrum_entropy,  # 包络谱熵与峰值比
     real_cepstrum,  # 实倒谱
     select_band_by_envelope_kurtosis,  # 包络峭度选带
     fast_kurtogram,  # 简化快速峭度图
@@ -63,6 +64,10 @@ from .decompose import (
     cwt_scalogram,  # 连续小波变换尺度图
     ewt,  # 经验小波变换
     sst,  # 同步压缩变换
+    wavelet_packet_energy,  # 小波包能量熵与高频占比
+    lmd_decompose,  # LMD 局域均值分解
+    lmd_features,  # LMD 残差占比与 PF 包络谱熵
+    hht_features,  # HHT 边际谱熵与峰值频率
 )
 # 从 order_analysis 子模块平铺导入常用函数
 from .order_analysis import (
@@ -126,6 +131,7 @@ __all__ = [
     # spectral_enhance 模块的公共函数
     "hilbert_envelope",
     "envelope_spectrum",
+    "envelope_spectrum_entropy",
     "real_cepstrum",
     "select_band_by_envelope_kurtosis",
     "fast_kurtogram",
@@ -135,6 +141,10 @@ __all__ = [
     "cwt_scalogram",
     "ewt",
     "sst",
+    "wavelet_packet_energy",
+    "lmd_decompose",
+    "lmd_features",
+    "hht_features",
     # order_analysis 模块的公共函数
     "angular_resample",
     "order_spectrum",

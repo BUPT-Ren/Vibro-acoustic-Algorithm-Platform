@@ -405,6 +405,13 @@ BATCH_COLUMNS = [
     ("spectral_centroid", "谱质心 Hz"), ("dominant_freq", "主频 Hz"),
     ("env_peak_freq", "包络主峰 Hz"), ("env_peak_amp", "包络主峰幅值"),
     ("env_crest", "包络峭度比"),
+    ("wpt_energy_entropy", "WPT 能量熵"),
+    ("lmd_residual_ratio", "LMD 残差比"),
+    ("lmd_ese_pf2", "LMD PF2 包络熵"),
+    ("hht_marginal_entropy", "HHT 边际谱熵"),
+    ("hht_peak_freq", "HHT 峰值 Hz"),
+    ("psd_isd_baseline", "PSD-ISD 基线"),
+    ("log_psd_l2_baseline", "PSD-L2 基线"),
 ]
 
 
@@ -775,6 +782,77 @@ def _burst_segment_indices(rms, params):
     return used, float(threshold), "RMS ≥ %.3g" % float(threshold)
 
 
+def _median_valid(values):
+    vals = [float(v) for v in values if v is not None and np.isfinite(float(v))]
+    return float(np.median(vals)) if vals else None
+
+
+def _batch_high_feasible_features(x, fs):
+    """批量分析附加 WPT 能量熵、LMD 残差/包络熵与 HHT 特征。
+
+    为控制大文件耗时，先降采样到约 64 kHz，再最多取前 1 s 切成两个 0.5 s
+    窗口；每个特征取两个窗口的中位数。
+    """
+    keys = (
+        "wpt_energy_entropy", "wpt_high_ratio",
+        "lmd_residual_ratio", "lmd_ese_pf2",
+        "hht_marginal_entropy", "hht_peak_freq",
+    )
+    out = {key: None for key in keys}
+    x = np.asarray(x, dtype=np.float64).ravel()
+    fs = float(fs)
+    if len(x) < 1024 or fs <= 0:
+        return out
+    q = max(1, int(round(fs / 64000.0)))
+    n_take = min(len(x), int(round(fs * 1.0)))
+    segment = x[:n_take]
+    try:
+        if q > 1:
+            segment = sg.decimate(segment, q, ftype="fir", zero_phase=True)
+    except Exception:
+        return out
+    fs_d = fs / float(q)
+    win_n = max(512, int(round(fs_d * 0.5)))
+    if len(segment) >= 2 * win_n:
+        windows = [segment[:win_n], segment[win_n:2 * win_n]]
+    elif len(segment) >= win_n:
+        windows = [segment[:win_n]]
+    else:
+        windows = [segment]
+    records = []
+    for win in windows:
+        rec = {}
+        try:
+            lmd = vibroacoustic.lmd_features(
+                win, fs_d, max_pfs=3, max_sift=5, tol=0.08,
+                max_freq=min(2000.0, 0.45 * fs_d),
+            )
+            rec["lmd_residual_ratio"] = lmd.get("residual_ratio")
+            rec["lmd_ese_pf2"] = lmd.get("pf2_envelope_entropy")
+        except Exception:
+            pass
+        try:
+            hht = vibroacoustic.hht_features(
+                win, fs_d, max_imfs=4, n_bins=128
+            )
+            rec["hht_marginal_entropy"] = hht.get("marginal_entropy")
+            rec["hht_peak_freq"] = hht.get("peak_freq_hz")
+        except Exception:
+            pass
+        try:
+            wpt = vibroacoustic.wavelet_packet_energy(
+                win, wavelet="db4", max_level=5
+            )
+            rec["wpt_energy_entropy"] = wpt.get("energy_entropy")
+            rec["wpt_high_ratio"] = wpt.get("high_ratio")
+        except Exception:
+            pass
+        records.append(rec)
+    for key in keys:
+        out[key] = _median_valid([r.get(key) for r in records])
+    return out
+
+
 def _batch_metrics(path, label, rel, params):
     """单文件批量分析：分段统计、关键指标、特征和分组谱曲线。"""
     x, fs, channel = _load_batch_signal(path, params)
@@ -800,6 +878,7 @@ def _batch_metrics(path, label, rel, params):
     }
     for k in FEATURE_NAMES:
         row[k] = float(feats[k])
+    row.update(_batch_high_feasible_features(xd, fs))
     fe, es = vibroacoustic.envelope_spectrum(xd, fs)
     env_cep_f, env_cep = _envelope_cepstrum_trace(es, fs)
     curves = {
@@ -1025,6 +1104,80 @@ def _build_batch_payload_from_results(results, params):
     return _build_batch_payload(rows, curve_items, rms_items, settings, params)
 
 
+def _attach_batch_psd_baseline_scores(rows, curve_items):
+    """用同批底噪/正常文件的 PSD 中位数作为基线，给每个文件打偏离分数。
+
+    仅当批处理中存在“底噪/正常/不泄露”标签时计算；底噪文件自身采用
+    留一文件基线，避免把自己作为参照。
+    """
+    for row in rows:
+        row["psd_isd_baseline"] = None
+        row["log_psd_l2_baseline"] = None
+    baseline_labels = {"底噪", "正常", "不泄露"}
+    baseline_idx = [
+        i for i, row in enumerate(rows)
+        if str(row.get("label", "")).strip() in baseline_labels
+    ]
+    if not baseline_idx:
+        return rows
+    psd_norm = {}
+    fmin = None
+    fmax_common = None
+    for i, item in enumerate(curve_items[:len(rows)]):
+        curves = item.get("curves") or {}
+        if "psd_f" not in curves or "psd" not in curves:
+            continue
+        f = np.asarray(curves["psd_f"], dtype=np.float64)
+        p = np.asarray(curves["psd"], dtype=np.float64)
+        mask = np.isfinite(f) & np.isfinite(p) & (f > 0) & (p > 0)
+        if np.sum(mask) < 2:
+            continue
+        f = f[mask]
+        p = p[mask]
+        total = float(_trapz(p, f))
+        if total <= 0:
+            continue
+        psd_norm[i] = (f, p / total)
+        fmin = float(f[0]) if fmin is None else min(fmin, float(f[0]))
+        fmax_common = (
+            float(f[-1]) if fmax_common is None
+            else min(fmax_common, float(f[-1]))
+        )
+    if len(psd_norm) < 2 or fmin is None or fmax_common is None:
+        return rows
+    if fmax_common <= max(fmin, 1.0):
+        return rows
+    grid = np.geomspace(max(fmin, 1.0), fmax_common, 256)
+    grids = {}
+    for i, (f, p_norm) in psd_norm.items():
+        g = np.interp(grid, f, p_norm, left=0.0, right=0.0)
+        area = float(_trapz(g, grid))
+        if area > 0:
+            grids[i] = np.maximum(g / area, 1e-12)
+    baseline_idx = [i for i in baseline_idx if i in grids]
+    if not baseline_idx:
+        return rows
+    for i, p in grids.items():
+        if i in baseline_idx:
+            refs = [j for j in baseline_idx if j != i]
+        else:
+            refs = baseline_idx
+        if not refs:
+            refs = baseline_idx
+        q = np.median(np.vstack([grids[j] for j in refs]), axis=0)
+        ratio = p / np.maximum(q, 1e-30)
+        isd = 0.5 * float(np.mean(
+            ratio - np.log(ratio) - 1.0
+            + 1.0 / ratio - np.log(1.0 / ratio) - 1.0
+        ))
+        l2 = float(np.sqrt(np.mean(
+            (np.log10(p) - np.log10(np.maximum(q, 1e-30))) ** 2
+        )))
+        rows[i]["psd_isd_baseline"] = isd
+        rows[i]["log_psd_l2_baseline"] = l2
+    return rows
+
+
 def _build_batch_payload(rows, curve_items, rms_items, settings, params):
     params = dict(params)
     params["channel"] = "AIN1"
@@ -1033,6 +1186,7 @@ def _build_batch_payload(rows, curve_items, rms_items, settings, params):
         psd_method = "welch"
     psd_method_label = PSD_METHOD_LABELS[psd_method]
     labels = sorted(set(r["label"] for r in rows), key=_label_order)
+    _attach_batch_psd_baseline_scores(rows, curve_items)
     metric_keys = [k for k, _ in BATCH_COLUMNS
                    if k not in ("file", "label", "fs", "n")]
     summary = []
@@ -1040,8 +1194,16 @@ def _build_batch_payload(rows, curve_items, rms_items, settings, params):
         subset = [r for r in rows if r["label"] == lab]
         item = {"label": lab, "files": len(subset)}
         for k in metric_keys:
-            values = [float(r[k]) for r in subset
-                      if r[k] is not None and np.isfinite(float(r[k]))]
+            values = []
+            for r in subset:
+                value = r.get(k)
+                if value is not None:
+                    try:
+                        value = float(value)
+                    except (TypeError, ValueError):
+                        continue
+                    if np.isfinite(value):
+                        values.append(value)
             item[k] = float(np.mean(values)) if values else None
         summary.append(item)
 
@@ -2031,11 +2193,15 @@ def _fmt_multiline(entry, raw, extra):
                 if bounds.size:
                     note = "频带边界(Hz): " + ", ".join("%.1f" % v for v in bounds[:16])
             for i in range(min(comps.shape[0], 30)):
+                comp_name = ("PF %d" % (i + 1) if entry["func"] == "lmd_decompose"
+                             else "成分 %d" % (i + 1))
                 series.append(_series(axis(len(comps[i])), comps[i][:cap],
-                                      "成分 %d" % (i + 1), xlabel="时间 (s)", ylabel="幅值"))
+                                      comp_name, xlabel="时间 (s)", ylabel="幅值"))
             if rec.ndim == 1 and entry["func"] != "ewt":
+                rec_name = ("残差" if entry["func"] == "lmd_decompose"
+                            else "重建信号")
                 series.append(_series(axis(len(rec)), rec[:cap],
-                                      "重建信号", xlabel="时间 (s)", ylabel="幅值"))
+                                      rec_name, xlabel="时间 (s)", ylabel="幅值"))
         summary = [s for s in (note, cap_note) if s]
         return {"kind": "line", "series": series, "summary": summary}
     arr = np.asarray(raw)
@@ -2132,6 +2298,66 @@ def _fmt_table(entry, raw, extra):
         d = dict(raw)
         rows = [[str(k), str(v)] for k, v in d.items()]
         return {"kind": "table", "columns": ["字段", "值"], "rows": rows, "summary": []}
+    if func in (
+        "envelope_spectrum_entropy", "wavelet_packet_energy",
+        "lmd_features", "hht_features",
+    ):
+        d = dict(raw)
+        label_maps = {
+            "envelope_spectrum_entropy": {
+                "envelope_entropy": "包络谱熵", "peak_ratio": "峰值比",
+                "peak_freq_hz": "峰值频率 Hz", "n_bins": "频点数",
+                "max_freq_hz": "统计上限 Hz",
+            },
+            "wavelet_packet_energy": {
+                "energy_entropy": "能量熵", "high_ratio": "高频能量占比",
+                "low_ratio": "低频能量占比", "dominant_node": "主导子带",
+                "level": "分解层数", "n_nodes": "子带数", "wavelet": "小波基",
+            },
+            "lmd_features": {
+                "pf_count": "PF 数", "residual_ratio": "残差能量占比",
+                "pf1_energy_ratio": "PF1 能量占比",
+                "pf2_energy_ratio": "PF2 能量占比",
+                "pf2_envelope_entropy": "PF2 包络谱熵",
+                "weighted_envelope_entropy": "加权包络谱熵",
+            },
+            "hht_features": {
+                "imf_count": "IMF 数", "marginal_entropy": "边际谱熵",
+                "peak_freq_hz": "峰值频率 Hz", "peak_ratio": "峰值比",
+                "n_bins": "频率 bin 数",
+            },
+        }
+        labels = label_maps[func]
+        rows = []
+        for k, v in d.items():
+            if isinstance(v, (int, float, np.integer, np.floating)):
+                rows.append([labels.get(k, str(k)), float(v)])
+            else:
+                rows.append([labels.get(k, str(k)), str(v)])
+        if func == "envelope_spectrum_entropy":
+            summary = ["包络谱熵 %.4f · 峰值比 %.3f · 峰值频率 %.1f Hz"
+                       % (d.get("envelope_entropy", float("nan")),
+                          d.get("peak_ratio", float("nan")),
+                          d.get("peak_freq_hz", float("nan")))]
+        elif func == "wavelet_packet_energy":
+            summary = ["小波包能量熵 %.4f · 高频占比 %.4f · 主导子带 %d"
+                       % (d.get("energy_entropy", float("nan")),
+                          d.get("high_ratio", float("nan")),
+                          int(d.get("dominant_node", 0)))]
+        elif func == "lmd_features":
+            summary = ["LMD 残差占比 %.4f · PF2 包络熵 %.4f · 加权包络熵 %.4f"
+                       % (d.get("residual_ratio", float("nan")),
+                          d.get("pf2_envelope_entropy", float("nan")),
+                          d.get("weighted_envelope_entropy", float("nan")))]
+        else:
+            summary = ["HHT 边际谱熵 %.4f · 峰值频率 %.1f Hz · IMF %d"
+                       % (d.get("marginal_entropy", float("nan")),
+                          d.get("peak_freq_hz", float("nan")),
+                          int(d.get("imf_count", 0)))]
+        return {
+            "kind": "table", "columns": ["特征", "值"],
+            "rows": rows, "summary": summary,
+        }
     # fast_kurtogram
     d = dict(raw)
     best = {k: v for k, v in d.items() if k != "bands"}

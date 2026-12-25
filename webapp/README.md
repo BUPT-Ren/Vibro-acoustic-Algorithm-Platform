@@ -1,6 +1,6 @@
 # vibroacoustic 算法 Web 前端
 
-把 `vibroacoustic` 包里当前收录的 44 个算法入口、9 个分组包装成浏览器里可以直接调用的
+把 `vibroacoustic` 包里当前收录的 49 个算法入口、9 个分组包装成浏览器里可以直接调用的
 全栈工作台：支持合成/本地/上传信号、PSD、批量对比、SQLite 状态库、后台任务与缓存、
 AI 结果解读，以及曲线 / 热力图 / 表格 / 完整流水线图。
 
@@ -123,6 +123,7 @@ python -m scripts.deploy.runtime_ctl stop
 - 结果支持曲线、热力图、表格、文本和完整流水线图；
 - 每次运行写入 SQLite，刷新或更换浏览器后仍可读取历史并回放参数和信号；
 - 结果可按类型导出 PNG、CSV、JSON 或 TXT。
+- 分解与时频分组新增包络谱熵、WPT 能量熵、LMD 分解/LMD 特征和 HHT 边际谱特征。
 
 ## 数据目录
 
@@ -168,7 +169,7 @@ Web 页面“⑤ 批量对比”默认载入放散7 的 8 个标注文件，也�
 
 标签可选“正常 / 不泄露 / 泄漏 / 底噪 / 敲击 / 未标注”；`不泄露` 与 `泄漏` 会优先按路径自动识别，`实验室/安静` 自动标为底噪，`实验室/敲击` 自动标为敲击。
 
-- 逐文件指标表（RMS、SNR、峭度、样本熵、频带能量占比、谱质心、包络主峰等）；
+- 逐文件指标表（RMS、SNR、峭度、样本熵、频带能量占比、谱质心、包络主峰，以及 WPT 能量熵、LMD 残差比/PF2 包络熵、HHT 边际谱熵/峰值频率、同工况 PSD-ISD/对数 L2 基线距离等）；
 - 按标签汇总的指标，以及 50 ms 重叠滑动 RMS、所选 PSD 算法、实倒谱、包络倒谱、可选爆发段 PSD 和包络谱的同坐标对比图；RMS 图先把每个文件完整时长归一化为 0–100%，再显示组中位数及 P25/P75；
 - 两种倒谱横轴均为倒频率 ms，跳过 0–0.2 ms 的强零倒频分量，每个文件按 0.2–50 ms 中位数归一化，再按标签取组中位数；“实倒谱（原始信号）”直接处理去趋势信号，“包络倒谱（Hilbert 包络）”先提取包络再计算，两者绝对高度不可直接比较；
 - 双通道 CSV 的 AIN1/AIN2 是两个传感器；批量对比固定读取第一通道 AIN1（传感器 1），避免传感器差异混入工况比较。单独 PSD 模块仍可查看 AIN2；
@@ -291,6 +292,7 @@ python -m compileall -q vibroacoustic webapp
 python -c "import vibroacoustic"
 node --check webapp/static/app.js
 python -m scripts.verification.verify_coherence
+python -m scripts.verification.verify_leak_features
 python -m scripts.verification.verify_batch_queue
 python -m scripts.verification.verify_deployment_runtime
 ```
@@ -302,4 +304,4 @@ python -m scripts.verification.verify_deployment_runtime
 Invoke-RestMethod http://127.0.0.1:8000/api/health | ConvertTo-Json -Depth 6
 ```
 
-当前应返回 `44`。浏览器冒烟测试还应检查：算法运行、PSD 出图、双通道相干三张图、批量对比、AI 状态接口和 `.env` 未进入 Git。
+当前应返回 `49`。浏览器冒烟测试还应检查：算法运行、PSD 出图、双通道相干三张图、WPT/LMD/HHT 新入口、批量对比、AI 状态接口和 `.env` 未进入 Git。

@@ -2,7 +2,7 @@
 
 > 更新时间：2026-12-25
 > 检索来源：Crossref、OpenAlex、Semantic Scholar、arXiv、MDPI/IOP 开放获取页面
-> 对照基线：当前仓库 44 个 Web 算法入口（含新增 `basic_dsp.coherence`）
+> 对照基线：本文分析时仓库为 44 个入口（含 `basic_dsp.coherence`）；2026-12-25 已落地 WPT、LMD、HHT 和包络谱熵，当前为 49 个入口
 > 说明：部分 Elsevier/ASCE 论文摘要未开放，仅能依据题名和公开元数据提取方法，
 > 表中标记为“题名级”，具体实现需获取全文确认。
 
@@ -26,7 +26,7 @@ SSA/小波/SVD/Hampel 去噪、互相关、双通道相干和 26 维统计特征
 8. **深度学习模型**：CWT 图像 + CAE/CNN、MSFAT、1D CNN-Mamba、SAFNet、ATT-LCNN，
    需要较大样本量，当前阶段不建议优先实现。
 
-## 2. 当前 44 个入口的覆盖边界
+## 2. 分析时的 44 个入口覆盖边界
 
 | 方法族 | 已有接口 | 覆盖评价 |
 | --- | --- | --- |

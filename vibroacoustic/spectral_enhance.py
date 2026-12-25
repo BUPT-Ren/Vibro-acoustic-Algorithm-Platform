@@ -5,6 +5,7 @@
 包含：
 - hilbert_envelope              Hilbert 包络
 - envelope_spectrum             包络谱（可先带通）
+- envelope_spectrum_entropy     包络谱熵与峰值集中度
 - real_cepstrum                 实倒谱
 - select_band_by_envelope_kurtosis  包络峭度选带（轻量 Protrugram）
 - fast_kurtogram                简化 Fast Kurtogram（八度带扫描）
@@ -100,6 +101,63 @@ def envelope_spectrum(x, fs, low=None, high=None):
     freqs = np.fft.rfftfreq(len(env), d=1.0 / fs)
     # 返回频率轴与包络谱
     return freqs, spec
+
+
+def envelope_spectrum_entropy(
+    x, fs, low=None, high=None, max_freq=2000.0
+):
+    """包络谱熵与峰值比，用于量化解调后调制成分的集中程度。
+
+    对 ``envelope_spectrum`` 的结果在 (0, max_freq] 内归一化为概率分布，
+    计算归一化 Shannon 熵。冲击/泄漏调制越集中，谱熵越低、峰值比越高。
+
+    Parameters
+    ----------
+    x : array_like
+        一维时域信号。
+    fs : float
+        采样率，单位 Hz，必须大于 0。
+    low, high : float or None, optional
+        可选的解调前带通范围。
+    max_freq : float, optional
+        统计包络谱熵的最高频率，默认 2000 Hz。
+
+    Returns
+    -------
+    dict
+        包含 ``envelope_entropy``、``peak_ratio``、``peak_freq_hz``、
+        ``n_bins`` 和 ``max_freq_hz``。
+    """
+    fs = float(fs)
+    if fs <= 0:
+        raise ValueError("fs 必须大于 0")
+    max_freq = float(max_freq)
+    if max_freq <= 0:
+        raise ValueError("max_freq 必须大于 0")
+    freqs, spec = envelope_spectrum(x, fs, low=low, high=high)
+    upper = min(max_freq, 0.5 * fs)
+    mask = (freqs > 0) & (freqs <= upper) & np.isfinite(spec)
+    if not np.any(mask):
+        raise ValueError("包络谱在指定频段内没有有效频点")
+    values = np.maximum(np.asarray(spec[mask], dtype=np.float64), 0.0)
+    total = float(np.sum(values))
+    if total <= 0:
+        raise ValueError("包络谱幅值全为零，无法计算谱熵")
+    p = values / total
+    n_bins = int(len(p))
+    if n_bins <= 1:
+        entropy = 0.0
+    else:
+        positive = p[p > 0]
+        entropy = float(-np.sum(positive * np.log(positive)) / np.log(n_bins))
+    mean_value = float(np.mean(values))
+    return {
+        "envelope_entropy": entropy,
+        "peak_ratio": float(np.max(values) / max(mean_value, 1e-30)),
+        "peak_freq_hz": float(freqs[mask][int(np.argmax(values))]),
+        "n_bins": n_bins,
+        "max_freq_hz": float(upper),
+    }
 
 
 def real_cepstrum(x):
@@ -260,6 +318,10 @@ if __name__ == "__main__":
     f, spec = envelope_spectrum(x, fs, low=500, high=4000)
     # 打印包络谱幅值最大处的频率
     print("包络谱峰值频率:", f[np.argmax(spec)], "Hz")
+    # 包络谱熵与峰值比
+    ese = envelope_spectrum_entropy(x, fs, low=500, high=4000, max_freq=500)
+    print("包络谱熵:", round(ese["envelope_entropy"], 4),
+          "峰值比:", round(ese["peak_ratio"], 3))
     # 计算实倒谱
     ce = real_cepstrum(x)
     # 打印倒谱长度

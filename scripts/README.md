@@ -67,6 +67,9 @@ node scripts/verification/verify_web_ui_database.js
 # 双通道相干分析：算法库、真实 CSV 与单通道报错验证
 python -m scripts.verification.verify_coherence
 
+# WPT/LMD/HHT/包络谱熵和批量 PSD 基线评分验证
+python -m scripts.verification.verify_leak_features
+
 # Web 后台批处理、多进程与结果缓存验证
 python -m scripts.verification.verify_batch_queue
 

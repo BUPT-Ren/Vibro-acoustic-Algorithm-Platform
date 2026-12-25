@@ -2266,6 +2266,11 @@ function renderBatch(data) {
     ["env_peak_freq", "包络主峰 Hz"],
     ["e_0_1k", "0–1k %"], ["e_1_10k", "1–10k %"],
     ["e_10_100k", "10–100k %"], ["e_100_500k", "100–500k %"],
+    ["wpt_energy_entropy", "WPT 能量熵"],
+    ["lmd_residual_ratio", "LMD 残差比"],
+    ["hht_marginal_entropy", "HHT 边际谱熵"],
+    ["psd_isd_baseline", "PSD-ISD 基线"],
+    ["log_psd_l2_baseline", "PSD-L2 基线"],
   ];
   const cols = ["标签", "文件数"].concat(keys.map((k) => k[1]));
   const rows = (data.summary || []).map((item) =>

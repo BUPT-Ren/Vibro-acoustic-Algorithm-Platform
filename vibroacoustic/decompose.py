@@ -355,6 +355,260 @@ def sst(x, fs, wavelet="morl", max_scale=128, n_freqs=None):
     return Tx, f_centers, t
 
 
+def _normalized_entropy(values, n_bins=None):
+    """归一化 Shannon 熵（用于 WPT / HHT / 包络谱特征）。"""
+    arr = np.asarray(values, dtype=np.float64).ravel()
+    mask = np.isfinite(arr) & (arr > 0)
+    total = float(np.sum(arr[mask]))
+    if total <= 0:
+        return float("nan")
+    p = arr[mask] / total
+    bins = int(n_bins or arr.size)
+    if bins <= 1:
+        return 0.0
+    return float(-np.sum(p * np.log(p)) / np.log(bins))
+
+
+def wavelet_packet_energy(x, wavelet="db4", max_level=5):
+    """小波包分解的子带能量熵与高/低频能量占比。
+
+    Parameters
+    ----------
+    x : array_like
+        一维时域信号。
+    wavelet : str, optional
+        PyWavelets 小波基，默认 ``"db4"``。
+    max_level : int, optional
+        小波包分解层数，最终得到 2**level 个子带。
+
+    Returns
+    -------
+    dict
+        包含 ``energy_entropy``、``high_ratio``、``low_ratio``、
+        ``dominant_node``、``level``、``n_nodes`` 和 ``wavelet``。
+    """
+    import pywt
+
+    x = np.asarray(x, dtype=np.float64).ravel()
+    if len(x) < 32:
+        raise ValueError("小波包能量分析至少需要 32 个样本点")
+    max_level = int(max_level)
+    if max_level < 1:
+        raise ValueError("max_level 必须 >= 1")
+    level = int(min(max_level, max(1, int(np.floor(np.log2(len(x)))))))
+    wp = pywt.WaveletPacket(
+        data=x, wavelet=wavelet, mode="symmetric", maxlevel=level
+    )
+    nodes = wp.get_level(level, order="freq")
+    energies = np.array([
+        float(np.sum(np.asarray(node.data, dtype=np.float64) ** 2))
+        for node in nodes
+    ])
+    energies = np.nan_to_num(energies, nan=0.0, posinf=0.0, neginf=0.0)
+    total = float(np.sum(energies))
+    if total <= 0:
+        raise ValueError("小波包子带能量全为零")
+    p = energies / total
+    half = len(p) // 2
+    return {
+        "energy_entropy": _normalized_entropy(p, n_bins=len(p)),
+        "high_ratio": float(np.sum(p[half:])),
+        "low_ratio": float(np.sum(p[:half])),
+        "dominant_node": int(np.argmax(p)),
+        "level": int(level),
+        "n_nodes": int(len(p)),
+        "wavelet": str(wavelet),
+    }
+
+
+def lmd_decompose(x, max_pfs=3, max_sift=5, tol=0.08):
+    """局域均值分解（LMD，包络插值快速实现）。
+
+    通过局部极值包络估计局部均值和局部幅值，迭代分离乘积函数 PF。
+
+    Parameters
+    ----------
+    x : array_like
+        一维时域信号。
+    max_pfs : int, optional
+        最多提取的 PF 个数。
+    max_sift : int, optional
+        每个 PF 的最大筛选次数。
+    tol : float, optional
+        局部幅值相对标准差收敛阈值。
+
+    Returns
+    -------
+    pfs : ndarray
+        形状 ``(n_pf, len(x))`` 的 PF 矩阵；无法分解时行数为 0。
+    residual : ndarray
+        分解后的残差，与 x 等长。
+    """
+    x = np.asarray(x, dtype=np.float64).ravel()
+    if len(x) < 64:
+        raise ValueError("LMD 分解至少需要 64 个样本点")
+    residual = x - np.mean(x)
+    pfs = []
+    n = len(residual)
+    grid = np.arange(n, dtype=np.float64)
+    for _ in range(int(max_pfs)):
+        s = residual.copy()
+        amp_total = np.ones(n, dtype=np.float64)
+        for _ in range(int(max_sift)):
+            maxima = sg.find_peaks(s)[0]
+            minima = sg.find_peaks(-s)[0]
+            if len(maxima) < 2 or len(minima) < 2:
+                break
+            if maxima[0] > minima[0]:
+                if s[0] >= s[minima[0]]:
+                    maxima = np.r_[0, maxima]
+            else:
+                if s[0] <= s[maxima[0]]:
+                    minima = np.r_[0, minima]
+            if maxima[-1] < minima[-1]:
+                maxima = np.r_[maxima, n - 1]
+            else:
+                minima = np.r_[minima, n - 1]
+            upper = np.interp(grid, maxima, s[maxima])
+            lower = np.interp(grid, minima, s[minima])
+            local_mean = 0.5 * (upper + lower)
+            local_amp = 0.5 * np.abs(upper - lower)
+            positive = local_amp[local_amp > 1e-12]
+            if positive.size == 0:
+                break
+            local_amp = np.maximum(
+                local_amp, float(np.median(positive)) * 0.05
+            )
+            s = (s - local_mean) / local_amp
+            amp_total *= local_amp
+            rel = float(np.std(local_amp) / max(np.mean(local_amp), 1e-12))
+            if rel < float(tol):
+                break
+        pf = amp_total * s
+        if not np.all(np.isfinite(pf)) or np.std(pf) < 1e-10:
+            break
+        pfs.append(pf)
+        residual = residual - pf
+        if np.std(residual) < 1e-10:
+            break
+    if pfs:
+        return np.vstack(pfs), residual
+    return np.empty((0, n), dtype=np.float64), residual
+
+
+def lmd_features(
+    x, fs, max_pfs=3, max_sift=5, tol=0.08, max_freq=2000.0
+):
+    """LMD 残差能量比、PF 能量比和 PF 包络谱熵。
+
+    Returns
+    -------
+    dict
+        包含 ``pf_count``、``residual_ratio``、``pf1_energy_ratio``、
+        ``pf2_energy_ratio``、``pf2_envelope_entropy`` 和
+        ``weighted_envelope_entropy``。
+    """
+    fs = float(fs)
+    if fs <= 0:
+        raise ValueError("fs 必须大于 0")
+    x = np.asarray(x, dtype=np.float64).ravel()
+    pfs, residual = lmd_decompose(
+        x, max_pfs=max_pfs, max_sift=max_sift, tol=tol
+    )
+    try:
+        from .spectral_enhance import envelope_spectrum_entropy
+    except ImportError:
+        # 直接运行 python vibroacoustic/decompose.py 自测时的回退导入
+        from spectral_enhance import envelope_spectrum_entropy
+
+    total_var = max(float(np.var(x)), 1e-30)
+    energies = [float(np.var(pf)) for pf in pfs[:3]]
+    entropies = []
+    for pf in pfs[:3]:
+        try:
+            item = envelope_spectrum_entropy(
+                pf, fs, max_freq=max_freq
+            )
+            entropies.append(float(item["envelope_entropy"]))
+        except Exception:
+            entropies.append(float("nan"))
+    good = [
+        (e, en) for e, en in zip(entropies, energies)
+        if np.isfinite(e) and en > 0
+    ]
+    weighted = (
+        float(sum(e * en for e, en in good) / sum(en for _, en in good))
+        if good else float("nan")
+    )
+    return {
+        "pf_count": int(len(pfs)),
+        "residual_ratio": float(np.var(residual) / total_var),
+        "pf1_energy_ratio": float(energies[0] / total_var) if energies else float("nan"),
+        "pf2_energy_ratio": float(energies[1] / total_var) if len(energies) > 1 else float("nan"),
+        "pf2_envelope_entropy": entropies[1] if len(entropies) > 1 else float("nan"),
+        "weighted_envelope_entropy": weighted,
+    }
+
+
+def hht_features(x, fs, max_imfs=4, n_bins=128):
+    """Hilbert-Huang 边际谱熵、峰值频率与峰值集中度。
+
+    对 EMD 得到的 IMF 做 Hilbert 变换，将瞬时频率按幅值平方加权统计为
+    边际谱，再计算归一化谱熵、峰值频率和峰值比。
+    """
+    from PyEMD import EMD
+
+    fs = float(fs)
+    if fs <= 0:
+        raise ValueError("fs 必须大于 0")
+    x = np.asarray(x, dtype=np.float64).ravel()
+    if len(x) < 64:
+        raise ValueError("HHT 特征至少需要 64 个样本点")
+    n_bins = int(min(max(int(n_bins), 16), 512))
+    try:
+        imfs = np.asarray(EMD().emd(x, max_imf=int(max_imfs)))
+    except Exception as exc:
+        raise RuntimeError("EMD 分解失败: %s" % exc)
+    if imfs.size == 0:
+        raise ValueError("EMD 没有产生有效 IMF")
+    if imfs.ndim == 1:
+        imfs = imfs.reshape(1, -1)
+    edges = np.linspace(0.0, 0.5 * fs, n_bins + 1)
+    marginal = np.zeros(n_bins, dtype=np.float64)
+    for row in imfs:
+        if len(row) < len(x):
+            row = np.pad(row, (0, len(x) - len(row)))
+        elif len(row) > len(x):
+            row = row[:len(x)]
+        analytic = sg.hilbert(row)
+        amp = np.abs(analytic)
+        phase = np.unwrap(np.angle(analytic))
+        if len(phase) < 2:
+            continue
+        freq = np.diff(phase) * fs / (2.0 * np.pi)
+        amp_mid = 0.5 * (amp[:-1] + amp[1:])
+        valid = np.isfinite(freq) & (freq > 0) & (freq < 0.5 * fs)
+        if not np.any(valid):
+            continue
+        hist, _ = np.histogram(
+            freq[valid], bins=edges, weights=amp_mid[valid] ** 2
+        )
+        marginal += hist
+    total = float(np.sum(marginal))
+    if total <= 0:
+        raise ValueError("边际谱能量为零")
+    p = marginal / total
+    pk = int(np.argmax(marginal))
+    peak_freq = 0.5 * (edges[pk] + edges[pk + 1])
+    return {
+        "imf_count": int(imfs.shape[0]),
+        "marginal_entropy": _normalized_entropy(p, n_bins=n_bins),
+        "peak_freq_hz": float(peak_freq),
+        "peak_ratio": float(np.max(marginal) / max(np.mean(marginal), 1e-30)),
+        "n_bins": int(n_bins),
+    }
+
+
 if __name__ == "__main__":
     # 设定采样率为 1000 Hz
     fs = 1000
@@ -372,5 +626,19 @@ if __name__ == "__main__":
     Tx, freqs, _ = sst(x, fs, max_scale=64, n_freqs=64)
     # 打印 SST 形状与频率范围
     print("SST 形状:", Tx.shape, "频率范围:", round(freqs[0], 1), "-", round(freqs[-1], 1), "Hz")
+    # 小波包能量熵
+    wpt = wavelet_packet_energy(x, wavelet="db4", max_level=4)
+    print("WPT 能量熵:", round(wpt["energy_entropy"], 4),
+          "高频占比:", round(wpt["high_ratio"], 4))
+    # LMD 特征
+    lf = lmd_features(x, fs, max_pfs=3, max_sift=4, max_freq=300)
+    print("LMD PF 数:", lf["pf_count"],
+          "残差占比:", round(lf["residual_ratio"], 4),
+          "PF2 包络熵:", round(lf["pf2_envelope_entropy"], 4))
+    # HHT 边际谱特征
+    hf = hht_features(x, fs, max_imfs=3, n_bins=64)
+    print("HHT IMF 数:", hf["imf_count"],
+          "边际谱熵:", round(hf["marginal_entropy"], 4),
+          "峰值频率:", round(hf["peak_freq_hz"], 1), "Hz")
     # 打印自测通过标记
     print("decompose.py 自测通过")

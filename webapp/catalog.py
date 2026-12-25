@@ -252,6 +252,16 @@ ALGORITHMS = [
         ],
     },
     {
+        "id": "spectral_enhance.envelope_spectrum_entropy", "group": "谱增强与解调 (spectral_enhance)", "module": "spectral_enhance", "func": "envelope_spectrum_entropy",
+        "title": "包络谱熵与峰值比", "desc": "计算 0–max_freq 包络谱的归一化谱熵、峰值比和峰值频率，衡量调制成分集中度。",
+        "input": "signal", "result": "table", "needs_fs": True, "max_n": 262144,
+        "xlabel": "频率 (Hz)", "ylabel": "包络谱", "params": [
+            _p("low", "带通下限 (Hz)", "float", None, nullable=True, min=1e-6),
+            _p("high", "带通上限 (Hz)", "float", None, nullable=True, min=1e-6),
+            _p("max_freq", "统计最高频率 (Hz)", "float", 2000.0, min=1.0),
+        ],
+    },
+    {
         "id": "spectral_enhance.real_cepstrum", "group": "谱增强与解调 (spectral_enhance)", "module": "spectral_enhance", "func": "real_cepstrum",
         "title": "实倒谱", "desc": "对数幅值谱的逆 FFT，压缩边带族为倒频域单峰。",
         "input": "signal", "result": "curve", "needs_fs": False, "max_n": 500000,
@@ -328,6 +338,45 @@ ALGORITHMS = [
             _p("wavelet", "小波名", "select", "morl", options=["morl"]),
             _p("max_scale", "最大尺度", "int", 64, min=2, max=128),
             _p("n_freqs", "频率 bin 数", "int", None, nullable=True, min=2, max=512),
+        ],
+    },
+    {
+        "id": "decompose.wavelet_packet_energy", "group": "分解与时频 (decompose)", "module": "decompose", "func": "wavelet_packet_energy",
+        "title": "小波包能量熵", "desc": "小波包分解后统计子带能量熵、高低频能量比和主导子带。",
+        "input": "signal", "result": "table", "needs_fs": False, "max_n": 131072,
+        "xlabel": "子带", "ylabel": "能量", "params": [
+            _p("wavelet", "小波基", "select", "db4", options=["db4", "sym4", "coif2"]),
+            _p("max_level", "分解层数", "int", 5, min=1, max=8),
+        ],
+    },
+    {
+        "id": "decompose.lmd_decompose", "group": "分解与时频 (decompose)", "module": "decompose", "func": "lmd_decompose",
+        "title": "LMD 局域均值分解", "desc": "通过局部极值包络估计局部均值/幅值，分离 PF 乘积函数和残差。",
+        "input": "signal", "result": "multiline", "needs_fs": False, "max_n": 32768,
+        "xlabel": "时间 (s)", "ylabel": "幅值", "params": [
+            _p("max_pfs", "最多 PF 数", "int", 3, min=1, max=6),
+            _p("max_sift", "最大筛选次数", "int", 5, min=1, max=10),
+            _p("tol", "幅值收敛阈值", "float", 0.08, min=0.001, max=1.0),
+        ],
+    },
+    {
+        "id": "decompose.lmd_features", "group": "分解与时频 (decompose)", "module": "decompose", "func": "lmd_features",
+        "title": "LMD 残差与包络熵", "desc": "提取 LMD 残差能量占比、PF 能量比、PF2 包络谱熵和加权包络谱熵。",
+        "input": "signal", "result": "table", "needs_fs": True, "max_n": 65536,
+        "xlabel": "特征", "ylabel": "值", "params": [
+            _p("max_pfs", "最多 PF 数", "int", 3, min=1, max=6),
+            _p("max_sift", "最大筛选次数", "int", 5, min=1, max=10),
+            _p("tol", "幅值收敛阈值", "float", 0.08, min=0.001, max=1.0),
+            _p("max_freq", "包络谱统计上限 (Hz)", "float", 2000.0, min=1.0),
+        ],
+    },
+    {
+        "id": "decompose.hht_features", "group": "分解与时频 (decompose)", "module": "decompose", "func": "hht_features",
+        "title": "HHT 边际谱特征", "desc": "EMD + Hilbert 变换统计边际谱熵、峰值频率和峰值集中度（需 PyEMD）。",
+        "input": "signal", "result": "table", "needs_fs": True, "max_n": 32768,
+        "xlabel": "频率 (Hz)", "ylabel": "边际谱", "params": [
+            _p("max_imfs", "最多 IMF 数", "int", 4, min=1, max=8),
+            _p("n_bins", "边际谱频率 bin 数", "int", 128, min=16, max=512),
         ],
     },
 
@@ -553,6 +602,10 @@ BRIEFS = {
         "brief": "包络谱：Hilbert 包络后去均值再做 FFT，凸显调制/冲击重复频率。",
         "expect": "在冲击重复频率或调制频率处出现谱峰。",
     },
+    "spectral_enhance.envelope_spectrum_entropy": {
+        "brief": "包络谱熵：在 0–max_freq 包络谱上计算归一化 Shannon 熵、峰值比与峰值频率，衡量调制能量是否集中。",
+        "expect": "希望熵较低、峰值比较高；谱峰集中在调制/冲击频率，而不是均匀铺开。",
+    },
     "spectral_enhance.real_cepstrum": {
         "brief": "实倒谱：对数幅值谱的逆 FFT，用于检测周期调制与谐波族。",
         "expect": "周期性边带被压缩成倒频域的单峰，便于识别调制周期。",
@@ -585,6 +638,22 @@ BRIEFS = {
     "decompose.sst": {
         "brief": "同步压缩变换 SST，把 CWT 能量压缩到瞬时频率上。",
         "expect": "时频脊线比 CWT 更清晰，频率分辨率更高。",
+    },
+    "decompose.wavelet_packet_energy": {
+        "brief": "小波包分解把信号能量分到多个子带，统计归一化能量熵、高/低频能量比和主导子带。",
+        "expect": "纯周期或单一成分信号的子带能量集中、熵较低；泄漏/宽带冲击使能量分布发生变化。",
+    },
+    "decompose.lmd_decompose": {
+        "brief": "LMD 局域均值分解，通过局部均值和局部幅值迭代分离乘积函数 PF，并返回残差。",
+        "expect": "得到若干 PF 分量和残差，PF 由高频到低频排列，残差代表未能分解的缓慢成分。",
+    },
+    "decompose.lmd_features": {
+        "brief": "LMD 特征：残差能量占比、PF 能量占比、PF2 包络谱熵和 PF 能量加权包络谱熵。",
+        "expect": "泄漏或冲击调制会改变 PF 能量分配和包络谱集中程度，可配合 WPT/HHT 作为泄漏候选特征。",
+    },
+    "decompose.hht_features": {
+        "brief": "Hilbert-Huang 边际谱：EMD 得到 IMF，Hilbert 变换得到瞬时频率/幅值，加权统计为边际谱。",
+        "expect": "输出 IMF 数、边际谱熵、峰值频率和峰值比；多频信号峰值落在主要成分处。",
     },
 
     "order_analysis.angular_resample": {
@@ -665,6 +734,7 @@ REAL_EXPECT = {
     "spectral_enhance.hilbert_envelope": "真实数据的包络会显示冲击/调制位置；噪声会抬高包络底。",
     "spectral_enhance.bandpass": "真实数据带通后用于包络/选带；通带选择直接影响解调效果。",
     "spectral_enhance.envelope_spectrum": "真实数据的包络谱在冲击重复频率/调制频率处出峰；噪声底和边带需结合实际判读。",
+    "spectral_enhance.envelope_spectrum_entropy": "真实数据的包络谱熵越低表示调制能量越集中；需和底噪或同工况基线对比。",
     "spectral_enhance.real_cepstrum": "真实数据的倒谱把周期边带压缩成倒频域峰；噪声和非平稳会使峰变弱。",
     "spectral_enhance.select_band_by_envelope_kurtosis": "真实数据会选出一个共振带；峭度最高不一定等于故障，需结合包络谱确认。",
     "spectral_enhance.fast_kurtogram": "真实数据的候选带峭度差异可能不明显；最佳带需结合包络谱和工况判断。",
@@ -674,6 +744,10 @@ REAL_EXPECT = {
     "decompose.cwt_scalogram": "真实数据的 CWT 时频图显示随时间变化的能量；尺度和噪声影响分辨率。",
     "decompose.ewt": "真实数据的 EWT 频带由谱峰决定；噪声多时频带划分会更碎。",
     "decompose.sst": "真实数据的 SST 脊线更集中；噪声和非平稳会影响瞬时频率估计。",
+    "decompose.wavelet_packet_energy": "真实数据的 WPT 能量熵可区分泄漏和底噪，但阈值需按站点/工况校准。",
+    "decompose.lmd_decompose": "真实数据较长时 LMD 计算较慢，建议先降采样或限制分析点数。",
+    "decompose.lmd_features": "真实数据的 LMD 残差占比在部分工况下降明显，建议作为组合特征而非唯一判据。",
+    "decompose.hht_features": "真实数据的 HHT 边际谱峰值和谱熵较稳定，但对噪声与 IMF 数量敏感。",
 
     "order_analysis.angular_resample": "真实数据角域重采样需已知转速；转速误差会导致阶次漂移。",
     "order_analysis.order_spectrum": "真实数据的阶次谱峰应落在稳定阶次；转速估计误差会影响阶次定位。",

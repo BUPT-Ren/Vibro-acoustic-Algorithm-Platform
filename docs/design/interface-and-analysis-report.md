@@ -1,7 +1,7 @@
 # vibroacoustic 算法库接口说明与分析报告
 
 > 更新时间：2026-12-22
-> 范围：Web 算法目录 44 个入口、双通道相干专用接口及 Python 包公开函数
+> 范围：Web 算法目录 49 个入口、双通道相干专用接口及 Python 包公开函数
 > 验证数据：放散7（正常：稳压-3KPA.csv；泄漏：放-3KPA.csv），采样率 1.024 MHz
 >
 > 配套图文版：
@@ -429,3 +429,22 @@ Web 前端新增分组“特征与诊断 (features)”，算法“26 维特征�
   `env_peak_freq <= 17.92 Hz → 泄漏`、`> 17.92 Hz → 正常`；
 - 该结果与前期“正常包络谱主峰约 261 Hz、泄漏约 10 Hz”的结论一致，但仅 8 个文件，
   只能作为流程演示，正式结论需要更多数据。
+
+## 7. 新增：高可行性泄漏候选接口（2026-12-25）
+
+根据文献筛选和蚌埠/山东真实数据验证，新增以下公开接口：
+
+| 模块 | 接口 | 输入/输出 | 用途 |
+| --- | --- | --- | --- |
+| spectral_enhance | `envelope_spectrum_entropy(x, fs, low=None, high=None, max_freq=2000)` | 信号 → 包络谱熵、峰值比、峰值频率 | 量化解调后调制能量集中程度 |
+| decompose | `wavelet_packet_energy(x, wavelet="db4", max_level=5)` | 信号 → 能量熵、高低频占比、主导子带 | 验证中最稳定的单特征，适合做泄漏辅助判别 |
+| decompose | `lmd_decompose(x, max_pfs=3, max_sift=5, tol=0.08)` | 信号 → PF 矩阵和残差 | LMD 局域均值分解 |
+| decompose | `lmd_features(x, fs, ...)` | 信号 → 残差占比、PF 能量比、PF2/加权包络谱熵 | 高可行性 LMD 特征组合 |
+| decompose | `hht_features(x, fs, max_imfs=4, n_bins=128)` | 信号 → 边际谱熵、峰值频率、峰值比、IMF 数 | HHT 稳定辅助特征 |
+
+同步新增 5 个 Web 算法入口（目录由 44 增至 49），并在批量分析结果中增加：
+
+- `wpt_energy_entropy`
+- `lmd_residual_ratio`、`lmd_ese_pf2`
+- `hht_marginal_entropy`、`hht_peak_freq`
+- `psd_isd_baseline`、`log_psd_l2_baseline`（批处理中按“底噪/正常/不泄露”标签自动建立基线）

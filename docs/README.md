@@ -10,7 +10,7 @@
 | [全频振动传感器故障信号增强与智能识别算法调研](research/full-band-vibration-sensors.md) | 从谱增强、特征提取到机器学习识别的完整技术路线 |
 | [声振传感器产品线算法前期调研与文献综述](research/sensor-algorithms-literature-review.md) | 9 类产品线的信号特点、适用算法和公开文献 |
 | [信号处理算法开源实现整理](research/open-source-algorithm-survey.md) | 去噪、谱增强、时频分解和特征算法的开源实现索引 |
-| [管道泄漏声振检测文献方法提取与接口覆盖分析](research/leak-detection-method-gap-analysis.md) | 文献方法逐篇提取，对照当前 44 个接口识别算法缺口与优先级 |
+| [管道泄漏声振检测文献方法提取与接口覆盖分析](research/leak-detection-method-gap-analysis.md) | 文献方法逐篇提取，对照接口识别算法缺口与优先级（后续已落地 5 个高可行接口） |
 | [泄漏候选算法离线筛选实验](research/leak-detection-offline-screening.md) | 在蚌埠/山东真实数据上对比 WPT、LMD、HHT、相干/GCC 和 PSD 基线评分 |
 | [高可行性泄漏算法重点复核](research/leak-detection-feasible-algorithm-validation.md) | 63 个文件、双时间窗复核 WPT、LMD、HHT、PSD 与相干 GCC 稳定性 |
 
