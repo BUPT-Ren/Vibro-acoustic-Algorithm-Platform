@@ -2267,8 +2267,12 @@ function renderBatch(data) {
     ["e_0_1k", "0–1k %"], ["e_1_10k", "1–10k %"],
     ["e_10_100k", "10–100k %"], ["e_100_500k", "100–500k %"],
     ["wpt_energy_entropy", "WPT 能量熵"],
+    ["wpt_energy_entropy_max", "WPT max熵"],
     ["lmd_residual_ratio", "LMD 残差比"],
+    ["lmd_residual_ratio_min", "LMD 最小残差"],
+    ["lmd_ese_pf2_range", "LMD PF2 熵跨度"],
     ["hht_marginal_entropy", "HHT 边际谱熵"],
+    ["feature_windows", "覆盖窗口数"],
     ["psd_isd_baseline", "PSD-ISD 基线"],
     ["log_psd_l2_baseline", "PSD-L2 基线"],
   ];

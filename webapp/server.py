@@ -488,10 +488,14 @@ BATCH_COLUMNS = [
     ("env_peak_freq", "包络主峰 Hz"), ("env_peak_amp", "包络主峰幅值"),
     ("env_crest", "包络峭度比"),
     ("wpt_energy_entropy", "WPT 能量熵"),
+    ("wpt_energy_entropy_max", "WPT max熵"),
     ("lmd_residual_ratio", "LMD 残差比"),
+    ("lmd_residual_ratio_min", "LMD 最小残差"),
     ("lmd_ese_pf2", "LMD PF2 包络熵"),
+    ("lmd_ese_pf2_range", "LMD PF2 熵跨度"),
     ("hht_marginal_entropy", "HHT 边际谱熵"),
     ("hht_peak_freq", "HHT 峰值 Hz"),
+    ("feature_windows", "覆盖窗口数"),
     ("psd_isd_baseline", "PSD-ISD 基线"),
     ("log_psd_l2_baseline", "PSD-L2 基线"),
 ]
@@ -872,37 +876,38 @@ def _median_valid(values):
 def _batch_high_feasible_features(x, fs):
     """批量分析附加 WPT 能量熵、LMD 残差/包络熵与 HHT 特征。
 
-    为控制大文件耗时，先降采样到约 64 kHz，再最多取前 1 s 切成两个 0.5 s
-    窗口；每个特征取两个窗口的中位数。
+    对完整采集时长逐 0.5 s 窗口计算，窗口内降采样到约 64 kHz。
+    输出均值以及捕获间歇性泄漏的 max/min 和 P90-P10 跨度。
     """
     keys = (
         "wpt_energy_entropy", "wpt_high_ratio",
-        "lmd_residual_ratio", "lmd_ese_pf2",
+        "wpt_energy_entropy_max",
+        "lmd_residual_ratio", "lmd_residual_ratio_min",
+        "lmd_ese_pf2", "lmd_ese_pf2_range",
         "hht_marginal_entropy", "hht_peak_freq",
+        "feature_windows",
     )
     out = {key: None for key in keys}
     x = np.asarray(x, dtype=np.float64).ravel()
     fs = float(fs)
-    if len(x) < 1024 or fs <= 0:
+    if len(x) < 256 or fs <= 0:
         return out
     q = max(1, int(round(fs / 64000.0)))
-    n_take = min(len(x), int(round(fs * 1.0)))
-    segment = x[:n_take]
-    try:
-        if q > 1:
-            segment = sg.decimate(segment, q, ftype="fir", zero_phase=True)
-    except Exception:
-        return out
     fs_d = fs / float(q)
-    win_n = max(512, int(round(fs_d * 0.5)))
-    if len(segment) >= 2 * win_n:
-        windows = [segment[:win_n], segment[win_n:2 * win_n]]
-    elif len(segment) >= win_n:
-        windows = [segment[:win_n]]
-    else:
-        windows = [segment]
+    win_n_raw = max(256, int(round(fs * 0.5)))
     records = []
-    for win in windows:
+    for start in range(0, len(x), win_n_raw):
+        segment = x[start:start + win_n_raw]
+        if len(segment) < 256:
+            break
+        segment = sg.detrend(segment, type="linear")
+        try:
+            win = (sg.decimate(segment, q, ftype="fir", zero_phase=True)
+                   if q > 1 else segment)
+        except Exception:
+            continue
+        if len(win) < 128:
+            continue
         rec = {}
         try:
             lmd = vibroacoustic.lmd_features(
@@ -930,8 +935,45 @@ def _batch_high_feasible_features(x, fs):
         except Exception:
             pass
         records.append(rec)
-    for key in keys:
-        out[key] = _median_valid([r.get(key) for r in records])
+    out["feature_windows"] = len(records)
+
+    def finite_values(key):
+        vals = []
+        for rec in records:
+            value = rec.get(key)
+            if value is None:
+                continue
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                continue
+            if np.isfinite(value):
+                vals.append(value)
+        return np.asarray(vals, dtype=np.float64)
+
+    def mean_of(key):
+        vals = finite_values(key)
+        return float(np.mean(vals)) if vals.size else None
+
+    def median_of(key):
+        vals = finite_values(key)
+        return float(np.median(vals)) if vals.size else None
+
+    wpt_vals = finite_values("wpt_energy_entropy")
+    out["wpt_energy_entropy"] = float(np.mean(wpt_vals)) if wpt_vals.size else None
+    out["wpt_energy_entropy_max"] = float(np.max(wpt_vals)) if wpt_vals.size else None
+    out["wpt_high_ratio"] = mean_of("wpt_high_ratio")
+    lmd_vals = finite_values("lmd_residual_ratio")
+    out["lmd_residual_ratio"] = float(np.mean(lmd_vals)) if lmd_vals.size else None
+    out["lmd_residual_ratio_min"] = float(np.min(lmd_vals)) if lmd_vals.size else None
+    pf2_vals = finite_values("lmd_ese_pf2")
+    out["lmd_ese_pf2"] = float(np.mean(pf2_vals)) if pf2_vals.size else None
+    out["lmd_ese_pf2_range"] = (
+        float(np.percentile(pf2_vals, 90) - np.percentile(pf2_vals, 10))
+        if pf2_vals.size else None
+    )
+    out["hht_marginal_entropy"] = median_of("hht_marginal_entropy")
+    out["hht_peak_freq"] = median_of("hht_peak_freq")
     return out
 
 

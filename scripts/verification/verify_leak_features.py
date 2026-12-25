@@ -73,10 +73,13 @@ def main():
     # 批量低采样率特征入口
     batch_feats = server._batch_high_feasible_features(x, fs)
     for key in (
-        "wpt_energy_entropy", "lmd_residual_ratio", "lmd_ese_pf2",
-        "hht_marginal_entropy", "hht_peak_freq",
+        "wpt_energy_entropy", "wpt_energy_entropy_max",
+        "lmd_residual_ratio", "lmd_residual_ratio_min",
+        "lmd_ese_pf2", "lmd_ese_pf2_range",
+        "hht_marginal_entropy", "hht_peak_freq", "feature_windows",
     ):
         assert batch_feats.get(key) is not None, key
+    assert batch_feats["feature_windows"] == 4
 
     # PSD 基线评分：泄漏 PSD 与底噪基线差异应大于底噪自身留一差异
     f = np.linspace(1.0, 10000.0, 200)

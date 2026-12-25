@@ -44,6 +44,9 @@ python -m scripts.analysis.screen_leak_methods --duration 1.0 --max-per-class 3
 # 重点复核高可行性算法的双时间窗稳定性
 python -m scripts.analysis.validate_feasible_leak_methods --max-per-class 4 --window-s 0.5 --n-windows 2
 
+# 按完整采集时长逐 0.5 s 窗口复核 LMD/WPT 特征（不截断开头）
+python -m scripts.analysis.evaluate_lmd_full_duration --max-per-class 4 --window-s 0.5
+
 # 通过 Web 前端运行指定口径的实倒谱/包络倒谱对比
 node scripts/visualization/run_frontend_cepstrum.js "65口径阀门" "65口径" 22 30
 
